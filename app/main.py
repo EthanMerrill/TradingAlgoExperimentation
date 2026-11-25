@@ -357,6 +357,7 @@ class TradingAlgorithm:
         logger.info("   • Profitable strategies: %d", len(filtered_results))
         logger.info("   • Success rate: %.1f%%",
                     (len(filtered_results)/len(raw_results)*100) if raw_results else 0)
+        self._log_filter_funnel(raw_results)
 
         # Step 5: Save results to storage
         logger.info("💾 Saving results to storage...")
@@ -369,6 +370,30 @@ class TradingAlgorithm:
         self._prune_old_backtest_results()
 
         return filtered_results
+
+    @staticmethod
+    def _log_filter_funnel(results: List) -> None:
+        """Log how many backtest results survive each entry-filter stage.
+
+        Cumulative, in the order the live pipeline applies them, so the stage
+        with the biggest drop is the one to loosen.
+        """
+        stages = [
+            ("tested", lambda r: True),
+            ("alpha > 0", lambda r: r.alpha > 0),
+            ("profitable", lambda r: r.profitable),
+            ("num_trades > 0", lambda r: r.num_trades > 0),
+            ("win_rate > 0.3 (optimizer)", lambda r: r.win_rate > 0.3),
+            ("win_rate >= MIN_WIN_RATE (%.2f)" % globalConfig.MIN_WIN_RATE,
+             lambda r: r.win_rate >= globalConfig.MIN_WIN_RATE),
+            ("num_trades >= MIN_NUM_TRADES (%d)" % globalConfig.MIN_NUM_TRADES,
+             lambda r: r.num_trades >= globalConfig.MIN_NUM_TRADES),
+        ]
+        survivors = list(results)
+        logger.info("🔎 Entry-filter funnel (cumulative):")
+        for label, keep in stages:
+            survivors = [r for r in survivors if keep(r)]
+            logger.info("   • %-40s %d", label, len(survivors))
 
     def _prune_old_backtest_results(self) -> None:
         """Delete backtest results older than the configured retention window.
@@ -853,6 +878,15 @@ def _run_portfolio_rebalances(algorithm: 'TradingAlgorithm', now: datetime,
                        or 'unavailable' in e]
         if exit_errors:
             logger.error("🔁 %s: rebalance exits incomplete (%s) — will retry", name, exit_errors)
+            continue
+        # Failed buys (e.g. not filled in time at the open) are retried too:
+        # the next tick re-plans from current holdings, so filled buys count
+        # toward the slots and are never bought twice.
+        entry_errors = [e for e in summary.get('errors', []) if 'entry failed' in e]
+        if entry_errors:
+            logger.error("🔁 %s: %d rebalance entr%s failed (%s) — will retry next tick",
+                         name, len(entry_errors), "y" if len(entry_errors) == 1 else "ies",
+                         entry_errors)
             continue
         done[name] = today
 

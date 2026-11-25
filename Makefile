@@ -37,7 +37,7 @@ test-integration:
 	@if [ -f .env ]; then \
 		export $$(grep -v '^#' .env | grep ALPACA_DEV_PAPER | xargs); \
 	fi; \
-	.venv/bin/python -m pytest tests/test_order_integration.py -v
+	RUN_LIVE_ORDER_TESTS=1 .venv/bin/python -m pytest tests/test_order_integration.py -v
 
 run:
 	python -m app.main

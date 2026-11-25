@@ -298,6 +298,32 @@ class TestWorkerRebalance(unittest.TestCase):
         self.main._run_portfolio_rebalances(self.algo, self.now, done)
         self.assertEqual(done, {})
 
+    def test_entry_failure_retried_until_buys_succeed(self):
+        """2026-11-16: every buy was cancelled unfilled at the open and the
+        week's rebalance was marked done anyway."""
+        done = {}
+        self.strategy.is_rebalance_due.return_value = True
+        self.strategy.rebalance_plan.return_value = "plan"
+        self.algo.trading_engine.execute_rebalance_plan.return_value = {
+            "errors": ["RPRX: entry failed (Entry order unfilled)"]}
+        self.main._run_portfolio_rebalances(self.algo, self.now, done)
+        self.assertEqual(done, {})
+        self.algo.trading_engine.execute_rebalance_plan.return_value = {
+            "errors": []}
+        self.main._run_portfolio_rebalances(self.algo, self.now, done)
+        self.assertEqual(done, {"momentum_rank": "2026-11-16"})
+        self.assertEqual(
+            self.algo.trading_engine.execute_rebalance_plan.call_count, 2)
+
+
+class TestEntryFillWait(unittest.TestCase):
+    def test_fill_wait_comes_from_config(self):
+        from trading_engine import TradingEngine  # pylint: disable=import-outside-toplevel
+        with patch("trading_engine.globalConfig",
+                   SimpleNamespace(ENTRY_FILL_WAIT_SECONDS=42.0)):
+            self.assertEqual(TradingEngine().ENTRY_FILL_WAIT_SECONDS, 42.0)
+        self.assertGreaterEqual(TradingEngine.ENTRY_FILL_WAIT_SECONDS, 30.0)
+
 
 if __name__ == "__main__":
     unittest.main()

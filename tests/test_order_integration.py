@@ -9,8 +9,8 @@ look correct.  They are meant to be run explicitly:
 
     pytest tests/test_order_integration.py -v
 
-All tests are skipped when ALPACA_DEV_PAPER_KEY / ALPACA_DEV_PAPER_SECRET
-are absent or empty.
+All tests are skipped unless RUN_LIVE_ORDER_TESTS=1 and
+ALPACA_DEV_PAPER_KEY / ALPACA_DEV_PAPER_SECRET are set.
 """
 import logging
 import os
@@ -45,7 +45,16 @@ logger = logging.getLogger(__name__)
 
 @pytest.fixture(scope="session")
 def alpaca_credentials() -> dict:
-    """Return dev paper-trading credentials, skipping if they are missing."""
+    """Return dev paper-trading credentials, skipping if they are missing.
+
+    Also requires RUN_LIVE_ORDER_TESTS=1 (``make test-integration`` sets it):
+    config.py loads .env on import, so the keys alone are always present and a
+    plain ``pytest tests`` placed real orders on the dev paper account that
+    the deployed app trades.
+    """
+    if os.getenv("RUN_LIVE_ORDER_TESTS", "").strip() != "1":
+        pytest.skip("live order tests are opt-in: set RUN_LIVE_ORDER_TESTS=1 "
+                    "(or run `make test-integration`)")
     key = os.getenv("ALPACA_DEV_PAPER_KEY", "").strip()
     secret = os.getenv("ALPACA_DEV_PAPER_SECRET", "").strip()
 

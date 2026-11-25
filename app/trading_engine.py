@@ -163,11 +163,11 @@ _OPPORTUNITY_FIELDS = frozenset(f.name for f in fields(TradingOpportunity))
 class TradingEngine:
     """Main trading execution engine."""
 
-    # Best-effort wait (seconds) for an ENTRY order to report its fill price.
-    # Bounded deliberately: an entry that cannot fill yet (e.g. submitted while
-    # the market is closed, so it queues) must not stall the trading cycle.
-    # Exits use a longer wait because the realized return depends on it.
-    ENTRY_FILL_WAIT_SECONDS = 5.0
+    # Wait (seconds) for a market ENTRY to fill before it is cancelled
+    # (overridden by config ENTRY_FILL_WAIT_SECONDS). Entries are RTH-only, so
+    # an unfilled one is slow routing, not a queued order: at the open Alpaca
+    # paper took up to 14s to route, and the old 5s cancelled every buy.
+    ENTRY_FILL_WAIT_SECONDS = 30.0
     # Fallback max wait for a cancelled entry order to reach a terminal status
     # (overridden by config ENTRY_CANCEL_SETTLE_SECONDS).
     ENTRY_CANCEL_SETTLE_SECONDS = 30.0
@@ -190,6 +190,12 @@ class TradingEngine:
         # source of phantom positions. Unit tests disable this.
         self.enforce_rth_entries: bool = bool(
             getattr(globalConfig, 'ENFORCE_RTH_ENTRIES', True))
+        try:
+            self.ENTRY_FILL_WAIT_SECONDS = float(getattr(  # pylint: disable=invalid-name
+                globalConfig, 'ENTRY_FILL_WAIT_SECONDS',
+                self.ENTRY_FILL_WAIT_SECONDS))
+        except (TypeError, ValueError):
+            pass
         # Most recent order-placement failure, surfaced into the session
         # summary's `errors` so failures are visible in the dashboard instead
         # of only appearing in the log.
@@ -297,11 +303,15 @@ class TradingEngine:
         }
         opportunities.sort(key=lambda x: (
             -x.composite_score, priority.get(x.strategy_name, 999)))
+        logger.info("🔎 %s entry signals today (RSI cross / strategy signal) "
+                    "before quality filters: %d", direction, len(opportunities))
         opportunities = [op for op in opportunities if op.alpha > 0]
         opportunities = [
             op for op in opportunities if op.win_rate >= globalConfig.MIN_WIN_RATE]
         opportunities = [
             op for op in opportunities if op.num_trades >= globalConfig.MIN_NUM_TRADES]
+        logger.info("🔎 %s signals after alpha/win-rate/trade-count filters: %d",
+                    direction, len(opportunities))
 
         # Cross-strategy overlap policy: a symbol may only be traded once.
         # The list is already sorted by (composite_score desc, config order),
