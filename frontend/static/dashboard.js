@@ -259,6 +259,12 @@ function hasField(key) {
     });
 }
 
+// Null = not applicable (portfolio strategies, closed trades): show a dash.
+function dashIfNull(cell) {
+    var v = cell.getValue();
+    return v == null ? '—' : v;
+}
+
 function strategyParamColumns() {
     // RSI-specific columns (legacy strategy) — shown only if present in data.
     var cols = [];
@@ -278,13 +284,14 @@ function strategyParamColumns() {
             sorter: 'number', hozAlign: 'center', width: 75,
             headerFilter: 'list',
             headerFilterParams: { values: [2, 8, 14, 20, 30] },
+            formatter: dashIfNull,
         });
     }
     if (hasField('rsi_lower')) {
-        cols.push({ title: 'RSI Low', field: 'rsi_lower', sorter: 'number', hozAlign: 'center', width: 80 });
+        cols.push({ title: 'RSI Low', field: 'rsi_lower', sorter: 'number', hozAlign: 'center', width: 80, formatter: dashIfNull });
     }
     if (hasField('rsi_upper')) {
-        cols.push({ title: 'RSI High', field: 'rsi_upper', sorter: 'number', hozAlign: 'center', width: 80 });
+        cols.push({ title: 'RSI High', field: 'rsi_upper', sorter: 'number', hozAlign: 'center', width: 80, formatter: dashIfNull });
     }
     // Generic params summary column for any strategy (from the params JSONB).
     cols.push({

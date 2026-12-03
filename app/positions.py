@@ -70,6 +70,18 @@ def _text(value) -> Optional[str]:
     return None if text.lower() in ("", "nan", "nat", "none", "<na>") else text
 
 
+def _is_portfolio_strategy(name: Optional[str]) -> bool:
+    """True for ``portfolio`` strategies (e.g. momentum_rank): their exits
+    are the strategy's rebalance, so they carry no stop-loss/take-profit."""
+    if not name:
+        return False
+    try:
+        from strategies.registry import get_strategy  # pylint: disable=import-outside-toplevel
+        return get_strategy(name).execution_style == "portfolio"
+    except Exception:  # pylint: disable=broad-exception-caught
+        return False
+
+
 def _realized_return(side: str, entry: Optional[float],
                      exit_price: Optional[float]) -> Optional[float]:
     if not entry or entry <= 0 or exit_price is None:
@@ -245,7 +257,11 @@ class PositionsManager:
         pct_sl, pct_tp = globalConfig.STOP_LOSS_PCT, globalConfig.TAKE_PROFIT_PCT
         sl = _num(meta.get("stop_loss_price"))
         tp = _num(meta.get("take_profit_price"))
-        if entry_price > 0:
+        if _is_portfolio_strategy(_text(meta.get("strategy_name"))):
+            # No brackets by design: don't invent (or keep) default levels
+            # that the broker does not hold.
+            sl = tp = None
+        elif entry_price > 0:
             if sl is None:
                 sl = entry_price * (1 + pct_sl if side == "short" else 1 - pct_sl)
             if tp is None:

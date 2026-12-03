@@ -532,6 +532,16 @@ class TestConcurrencyAndDryRun(unittest.IsolatedAsyncioTestCase):
                          ticks=3)
         algo.trading_engine.flush_queued_entries.assert_called_once()
 
+    def test_flush_called_again_until_done(self):
+        """A flush waiting on its start delay or retries is re-run next tick."""
+        algo = self._algo()
+        algo.trading_engine.flush_queued_entries.side_effect = [
+            {'done': False}, {'done': False}, {'done': True}, {'done': True}]
+        self._run_worker(algo, {}, self._bar(), datetime(2026, 9, 2, 10, 0),
+                         ticks=4)
+        self.assertEqual(
+            algo.trading_engine.flush_queued_entries.call_count, 3)
+
     def test_close_before_bell_and_done_only_on_success(self):
         algo = self._algo()
         algo.trading_engine.flush_queued_entries.return_value = {}

@@ -137,6 +137,25 @@ def _df_row_to_dict(row) -> dict:
     return d
 
 
+_RSI_PARAM_FIELDS = ('current_rsi', 'rsi_period', 'rsi_lower', 'rsi_upper', 'alpha')
+
+
+def _blank_placeholder_params(rows: list[dict]) -> None:
+    """Null RSI fields that are placeholders rather than real values.
+
+    Portfolio strategies (momentum_rank) have no RSI parameters, alpha or
+    SL/TP, yet their rows were filled with defaults (RSI 14/0/0, alpha 0,
+    SL/TP at the default percentages) and shown as the trade's settings.
+    """
+    from positions import _is_portfolio_strategy  # pylint: disable=import-outside-toplevel
+    for row in rows:
+        if not _is_portfolio_strategy(row.get('strategy_name')):
+            continue
+        for key in _RSI_PARAM_FIELDS + ('stop_loss_price', 'take_profit_price'):
+            if key in row:
+                row[key] = None
+
+
 def _fetch_positions_from_storage(storage_backend, data_provider=None) -> list[dict]:
     """Rows for /api/positions (frontend filters open/closed itself).
 
@@ -176,6 +195,9 @@ def _fetch_positions_from_storage(storage_backend, data_provider=None) -> list[d
             PositionsManager._closed_from_row(t)) for t in trades]
         for out, t in zip(closed_rows, trades):
             out['exit_price_estimated'] = bool(t.get('exit_price_estimated'))
+            # closed_trades stores no RSI params/alpha: don't show defaults.
+            for key in _RSI_PARAM_FIELDS:
+                out[key] = None
             if t.get('exit_price') is None:
                 # No exit recorded: show it as unknown.  Position needs a
                 # current_price, and normalize_position_for_save fills a
@@ -195,6 +217,7 @@ def _fetch_positions_from_storage(storage_backend, data_provider=None) -> list[d
             closed_rows = [r for r in snap if r.get('closed')]
 
     rows = [_df_row_to_dict(r) for r in open_rows + closed_rows]
+    _blank_placeholder_params(rows)
     logger.info("Positions payload: %d open, %d closed",
                 len(open_rows), len(closed_rows))
     return rows

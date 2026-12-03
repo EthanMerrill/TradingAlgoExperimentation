@@ -801,6 +801,9 @@ class TradingEngine:
         # Actual filled quantity (None until a fill is confirmed). The recorded
         # Position/Order qty always uses this when known, never `shares`.
         entry_filled_qty: Optional[float] = None
+        # Ledger status for the entry order: 'filled' for a confirmed full
+        # fill, 'canceled' when only part filled before the cancel settled.
+        entry_ledger_status = "filled"
         self._last_order_error = None
         try:
             if self.dry_run:
@@ -897,6 +900,9 @@ class TradingEngine:
                         "Entry order %s for %s reached terminal status '%s' — "
                         "no position recorded", placed_order_id,
                         opportunity.symbol, entry_status)
+                    self._save_unfilled_entry_order(
+                        opportunity, placed_order_id, client_order_id, side,
+                        shares, entry_status)
                     order_success = False
                 elif entry_fill_price is None:
                     logger.warning(
@@ -928,9 +934,13 @@ class TradingEngine:
                             "Entry order %s for %s unfilled after cancel "
                             "(status=%s) — no position recorded",
                             placed_order_id, opportunity.symbol, entry_status)
+                        self._save_unfilled_entry_order(
+                            opportunity, placed_order_id, client_order_id,
+                            side, shares, "canceled")
                         entry_fill_price, entry_filled_qty = None, None
                         order_success = False
                     else:
+                        entry_ledger_status = "canceled"
                         logger.warning(
                             "Entry %s for %s filled %.0f of %d shares @ $%.2f "
                             "before cancel settled — recording the filled part",
@@ -979,7 +989,8 @@ class TradingEngine:
                 opportunity, order_id=placed_order_id,
                 client_order_id=client_order_id, side=side,
                 quantity_sign=quantity_sign, filled_qty=recorded_qty,
-                fill_price=recorded_entry_price)
+                fill_price=recorded_entry_price,
+                ledger_status=entry_ledger_status)
         elif not self.dry_run:
             logger.warning(
                 "Order for %s did not succeed — position NOT added to manager", opportunity.symbol)
@@ -1093,12 +1104,46 @@ class TradingEngine:
                         stop_price=opportunity.stop_loss_price,
                         limit_price=opportunity.take_profit_price,
                         submitted_at=entry_ts,
-                        filled_at=entry_ts if ledger_status == "filled" else None,
+                        filled_at=(entry_ts if ledger_status in
+                                   ("filled", "canceled") else None),
                         leg="entry",
                     )
                 ])
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.error("Error saving order to storage for %s: %s",
+                         opportunity.symbol, e)
+
+    def _save_unfilled_entry_order(
+            self, opportunity: TradingOpportunity, order_id: Optional[str],
+            client_order_id: Optional[str], side: OrderSide, shares: float,
+            status: Optional[str]) -> None:
+        """Record an entry that never filled in the order ledger.
+
+        Without this, entries cancelled unfilled at the open left no trace in
+        the ledger (e.g. every momentum_rank buy on 2026-11-16 and 11-23).
+        """
+        if not client_order_id:
+            return
+        try:
+            storage.save_orders([
+                Order(
+                    client_order_id=client_order_id,
+                    order_id=order_id,
+                    symbol=opportunity.symbol,
+                    side="buy" if side == OrderSide.BUY else "sell",
+                    qty=float(shares),
+                    order_type="market",
+                    order_class="simple",
+                    status=str(status or "canceled"),
+                    stop_price=opportunity.stop_loss_price,
+                    limit_price=opportunity.take_profit_price,
+                    submitted_at=utc_now(),
+                    filled_at=None,
+                    leg="entry",
+                )
+            ])
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            logger.error("Error saving unfilled entry order for %s: %s",
                          opportunity.symbol, e)
 
     # -- unsettled-entry watch list ------------------------------------------
@@ -2630,16 +2675,35 @@ class TradingEngine:
         failed submission or are stale are marked 'expired' so they are not
         retried indefinitely.
 
-        Returns a summary mirroring the session-summary shape.
+        Timing: nothing is submitted before QUEUED_ENTRY_START_DELAY_MINUTES
+        after the open (Alpaca paper leaves market orders unrouted for 30s+ in
+        the opening minute, which expired almost every queued RSI entry). An
+        entry whose order fails (e.g. not filled in time) stays queued and is
+        retried on later ticks until QUEUED_ENTRY_RETRY_MINUTES after the open;
+        signals filtered out by sizing/limits are expired at once.
+
+        Returns a summary mirroring the session-summary shape. ``done`` is
+        False while the caller should call again later today (before the start
+        delay, or with entries awaiting a retry).
         """
         summary: Dict[str, Any] = {
             'flushed': 0, 'submitted': 0, 'expired': 0, 'skipped_stale': 0,
+            'retry_pending': 0, 'done': True,
         }
         if self.dry_run:
             return summary
         if not self.enforce_rth_entries:
             return summary
         if not is_regular_trading_hours(as_of):
+            return summary
+
+        minutes_open = self._minutes_since_open(as_of)
+        start_delay = float(getattr(
+            globalConfig, 'QUEUED_ENTRY_START_DELAY_MINUTES', 0) or 0)
+        retry_window = float(getattr(
+            globalConfig, 'QUEUED_ENTRY_RETRY_MINUTES', 0) or 0)
+        if minutes_open is not None and minutes_open < start_delay:
+            summary['done'] = False
             return summary
 
         signals = storage.load_pending_signals('queued')
@@ -2706,22 +2770,33 @@ class TradingEngine:
                 self._execute_shorts(flush_summary, opportunities)
 
         # Resolve queue rows from the outcome: a signal is 'submitted' when an
-        # order event was recorded for it during the flush; anything queued
-        # but not submitted failed at the open (or was filtered out) and is
-        # expired rather than retried.
+        # order event was recorded for it during the flush. One whose order
+        # FAILED stays queued for a retry on a later tick while the retry
+        # window is open; anything else (filtered out by sizing/limits, or
+        # failed after the window) is expired.
         submitted_symbols = {
             o['symbol'] for o in flush_summary.get('orders', [])
             if o.get('type') == 'entry'
         }
+        failed_symbols = set(flush_summary.get('failed_symbols', []))
+        can_retry = minutes_open is not None and minutes_open < retry_window
         submitted_ids: List[int] = []
         expired_ids: List[int] = []
         for sig, _opp in queued_pairs:
             if sig['symbol'] in submitted_symbols:
                 submitted_ids.append(sig['id'])
                 summary['submitted'] += 1
+            elif sig['symbol'] in failed_symbols and can_retry:
+                summary['retry_pending'] += 1
+                logger.warning(
+                    "⏳ Queued entry %s failed — keeping it queued for a "
+                    "retry (until %.0f min after the open)",
+                    sig['symbol'], retry_window)
             else:
                 expired_ids.append(sig['id'])
                 summary['expired'] += 1
+        if summary['retry_pending']:
+            summary['done'] = False
         if submitted_ids:
             storage.resolve_pending_signals(
                 submitted_ids, 'submitted', reason='flushed_at_open')
@@ -2732,6 +2807,18 @@ class TradingEngine:
         summary['flushed'] = len(signals)
         logger.info("⏳ Queue flush complete: %s", summary)
         return summary
+
+    @staticmethod
+    def _minutes_since_open(as_of: Optional[datetime] = None) -> Optional[float]:
+        """Minutes since today's regular-session open (ET), or None."""
+        from utils.calendar import to_eastern  # pylint: disable=import-outside-toplevel
+        now_et = to_eastern(as_of)
+        session = get_session(now_et.date())
+        if session is None:
+            return None
+        open_dt = now_et.replace(hour=session[0].hour, minute=session[0].minute,
+                                 second=0, microsecond=0)
+        return (now_et - open_dt).total_seconds() / 60.0
 
     def _reconstruct_opportunity(
         self, sig: Dict[str, Any]
@@ -2799,6 +2886,7 @@ class TradingEngine:
         """
         detail = self._last_order_error or f"order for {symbol} was rejected"
         session_summary.setdefault('errors', []).append(detail)
+        session_summary.setdefault('failed_symbols', []).append(symbol)
         logger.warning("Order failure recorded: %s", detail)
 
     def _record_order(self, session_summary: Dict[str, Any], *, symbol: str,

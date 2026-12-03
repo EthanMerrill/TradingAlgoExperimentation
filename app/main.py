@@ -790,15 +790,18 @@ def _bar_loop_worker(algorithm: 'TradingAlgorithm', shared_state: dict):
                     algorithm.trading_engine.resolve_unsettled_entries()
 
                 if bar_engine.is_rth(now):
-                    # Submit entries queued by off-hours cycles on the first
-                    # RTH tick of the day (before the intraday cycle runs).
+                    # Submit entries queued by off-hours cycles (before the
+                    # intraday cycle runs). The flush waits a few minutes past
+                    # the open and keeps failed entries queued for a retry, so
+                    # it is called every tick until it reports done.
                     if last_flush_date != today:
                         flush_summary = (
                             algorithm.trading_engine.flush_queued_entries(as_of=now))
                         if flush_summary.get('flushed'):
                             logger.info(
                                 "⏳ Queued-entry flush: %s", flush_summary)
-                        last_flush_date = today
+                        if flush_summary.get('done', True):
+                            last_flush_date = today
                     # Weekly/periodic portfolio strategies trade at the open
                     # of their rebalance session (decided on the prior close).
                     _run_portfolio_rebalances(algorithm, now, rebalanced)

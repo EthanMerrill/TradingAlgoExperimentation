@@ -132,6 +132,15 @@ class Config:
             self.PENDING_SIGNAL_MAX_AGE_DAYS = trading.get(
                 'pending_signal_max_age_days', 1)
 
+            # Queued entries are first submitted this many minutes after the
+            # open (Alpaca paper leaves market orders 'new' for 30s+ in the
+            # opening minute), and an entry that fails to fill is retried on
+            # later ticks until QUEUED_ENTRY_RETRY_MINUTES after the open.
+            self.QUEUED_ENTRY_START_DELAY_MINUTES = float(trading.get(
+                'queued_entry_start_delay_minutes', 5))
+            self.QUEUED_ENTRY_RETRY_MINUTES = float(trading.get(
+                'queued_entry_retry_minutes', 60))
+
             # Portfolio risk controls (new entries only; see app/risk.py).
             self.MAX_DAILY_LOSS_PCT = trading.get('max_daily_loss_pct', 0.03)
             self.MAX_DRAWDOWN_HALT_PCT = trading.get(
@@ -302,6 +311,9 @@ class Config:
         self.QUEUE_OFF_HOURS_ENTRIES = True
         # Trading sessions a queued signal may span before expiring.
         self.PENDING_SIGNAL_MAX_AGE_DAYS = 1
+        # Queued entries: first submit / last retry, in minutes after the open.
+        self.QUEUED_ENTRY_START_DELAY_MINUTES = 5.0
+        self.QUEUED_ENTRY_RETRY_MINUTES = 60.0
 
         # Portfolio risk controls (new entries only; see app/risk.py).
         self.MAX_DAILY_LOSS_PCT = 0.03

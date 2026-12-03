@@ -60,6 +60,15 @@ class _EngineFixture(unittest.TestCase):
         self._size_patcher.start()
         self.addCleanup(self._size_patcher.stop)
 
+        # Default: well past the flush start delay and retry window, so the
+        # wall clock never decides a test. Tests override minutes_open.
+        self.minutes_open = 120.0
+        self._open_patcher = patch.object(
+            TradingEngine, '_minutes_since_open',
+            side_effect=lambda as_of=None: self.minutes_open)
+        self._open_patcher.start()
+        self.addCleanup(self._open_patcher.stop)
+
 
 class TestOffHoursQueueing(_EngineFixture):
     def test_off_hours_entries_are_queued_not_placed(self):
@@ -195,7 +204,8 @@ class TestQueueFlush(_EngineFixture):
             summary = self.engine.flush_queued_entries()
         load.assert_not_called()
         self.assertEqual(summary, {'flushed': 0, 'submitted': 0,
-                                   'expired': 0, 'skipped_stale': 0})
+                                   'expired': 0, 'skipped_stale': 0,
+                                   'retry_pending': 0, 'done': True})
 
     def test_flush_submits_and_marks_submitted(self):
         placed = []
@@ -274,7 +284,7 @@ class TestQueueFlush(_EngineFixture):
         res.assert_called_once_with([1], 'expired', reason='no_live_price')
 
     def test_flush_marks_failed_submissions_expired(self):
-        """A submission that fails at open is not retried — it expires."""
+        """A submission that fails after the retry window expires."""
         with patch('trading_engine.is_regular_trading_hours',
                    return_value=True), \
                 patch('trading_engine.storage.load_pending_signals',
@@ -290,6 +300,51 @@ class TestQueueFlush(_EngineFixture):
         self.assertEqual(summary['submitted'], 0)
         self.assertEqual(summary['expired'], 1)
         res.assert_called_once_with([1], 'expired', reason='flush_failed')
+
+    def test_flush_waits_for_start_delay(self):
+        """Nothing is submitted in the opening minutes; caller retries."""
+        self.minutes_open = 1.0
+        with patch('trading_engine.is_regular_trading_hours',
+                   return_value=True), \
+                patch('trading_engine.storage.load_pending_signals') as load:
+            summary = self.engine.flush_queued_entries()
+        load.assert_not_called()
+        self.assertFalse(summary['done'])
+
+    def test_failed_submission_kept_queued_within_retry_window(self):
+        self.minutes_open = 10.0
+        with patch('trading_engine.is_regular_trading_hours',
+                   return_value=True), \
+                patch('trading_engine.storage.load_pending_signals',
+                      return_value=[_queued_signal()]), \
+                patch('trading_engine.storage.resolve_pending_signals') as res, \
+                patch.object(self.engine, 'calculate_position_sizes',
+                             return_value=[(_opportunity(), 5)]), \
+                patch.object(self.engine, '_get_current_price',
+                             return_value=101.0), \
+                patch.object(self.engine, 'place_buy_order',
+                             return_value=False):
+            summary = self.engine.flush_queued_entries()
+        res.assert_not_called()
+        self.assertEqual(summary['retry_pending'], 1)
+        self.assertEqual(summary['expired'], 0)
+        self.assertFalse(summary['done'])
+
+    def test_filtered_signal_expires_even_within_retry_window(self):
+        """Signals dropped by sizing/limits are not retried."""
+        self.minutes_open = 10.0
+        with patch('trading_engine.is_regular_trading_hours',
+                   return_value=True), \
+                patch('trading_engine.storage.load_pending_signals',
+                      return_value=[_queued_signal()]), \
+                patch('trading_engine.storage.resolve_pending_signals') as res, \
+                patch.object(self.engine, 'calculate_position_sizes',
+                             return_value=[]), \
+                patch.object(self.engine, '_get_current_price',
+                             return_value=101.0):
+            summary = self.engine.flush_queued_entries()
+        res.assert_called_once_with([1], 'expired', reason='flush_failed')
+        self.assertTrue(summary['done'])
 
     def test_flush_noop_in_dry_run(self):
         self.engine.dry_run = True
