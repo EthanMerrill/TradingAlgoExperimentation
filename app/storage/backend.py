@@ -318,6 +318,17 @@ def backtest_result_to_dict(result: "BacktestResult") -> Dict[str, Any]:
     }
 
 
+def _num(value: Any, default: float = 0.0) -> float:
+    """float(value), or ``default`` for None / NaN / unparseable values."""
+    if value is None:
+        return default
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return default
+    return default if math.isnan(result) else result
+
+
 def dict_to_backtest_result(d: Dict[str, Any]) -> "BacktestResult":
     """Reconstruct a BacktestResult from a flat dict (CSV row / DB row)."""
     from strategies.base import BacktestResult  # pylint: disable=import-outside-toplevel
@@ -335,25 +346,19 @@ def dict_to_backtest_result(d: Dict[str, Any]) -> "BacktestResult":
             params["current_rsi"] = float(d["current_rsi"])
     return BacktestResult(
         symbol=str(d["symbol"]),
-        total_return=float(d["total_return"]) if d.get(
-            "total_return") is not None else 0.0,
-        buy_and_hold_return=float(d["buy_and_hold_return"]) if d.get(
-            "buy_and_hold_return") is not None else 0.0,
-        alpha=float(d["alpha"]) if d.get("alpha") is not None else 0.0,
-        num_trades=int(d["num_trades"]) if d.get(
-            "num_trades") is not None else 0,
-        win_rate=float(d["win_rate"]) if d.get(
-            "win_rate") is not None else 0.0,
-        avg_trade_duration=float(d["avg_trade_duration"]) if d.get(
-            "avg_trade_duration") is not None else 0.0,
-        max_drawdown=float(d["max_drawdown"]) if d.get(
-            "max_drawdown") is not None else 0.0,
-        sharpe_ratio=float(d["sharpe_ratio"]) if d.get(
-            "sharpe_ratio") is not None else 0.0,
-        calmar_ratio=float(d.get("calmar_ratio", 0)),
-        composite_score=float(d.get("composite_score", 0)),
+        total_return=_num(d.get("total_return")),
+        buy_and_hold_return=_num(d.get("buy_and_hold_return")),
+        alpha=_num(d.get("alpha")),
+        num_trades=int(_num(d.get("num_trades"))),
+        win_rate=_num(d.get("win_rate")),
+        avg_trade_duration=_num(d.get("avg_trade_duration")),
+        max_drawdown=_num(d.get("max_drawdown")),
+        sharpe_ratio=_num(d.get("sharpe_ratio")),
+        # Saved as NULL when non-finite (e.g. calmar with zero drawdown).
+        calmar_ratio=_num(d.get("calmar_ratio")),
+        composite_score=_num(d.get("composite_score")),
         direction=str(d.get("direction", "long")),
-        profitable=bool(d["profitable"]),
+        profitable=bool(d.get("profitable")),
         strategy_name=str(d.get("strategy_name", "rsi_mean_reversion")),
         params=params,
     )
