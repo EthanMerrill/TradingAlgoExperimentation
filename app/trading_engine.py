@@ -223,7 +223,9 @@ class TradingEngine:
         self._positions_manager = manager
 
     def set_dry_run_mode(self, dry_run: bool) -> None:
-        """Enable or disable dry run mode."""
+        """Enable or disable dry run mode, logging only on a change."""
+        if self.dry_run == dry_run:
+            return
         self.dry_run = dry_run
         if dry_run:
             logger.info(

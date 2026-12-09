@@ -75,6 +75,25 @@ class TestTradingEngine(unittest.TestCase):
         engine.set_positions_manager(mock_manager)
         self.assertIs(engine._positions_manager, mock_manager)
 
+    @patch('trading_engine.logger')
+    def test_set_dry_run_mode_logs_only_on_change(self, mock_logger):
+        """Repeated bar-loop mode synchronization must not spam the logs."""
+        self.engine.set_dry_run_mode(False)
+        mock_logger.info.assert_not_called()
+
+        self.engine.set_dry_run_mode(True)
+        self.engine.set_dry_run_mode(True)
+        mock_logger.info.assert_called_once_with(
+            "🌵 DRY RUN MODE ENABLED - No actual orders will be placed")
+        self.assertTrue(self.engine.dry_run)
+
+        self.engine.set_dry_run_mode(False)
+        self.engine.set_dry_run_mode(False)
+        self.assertEqual(mock_logger.info.call_count, 2)
+        mock_logger.info.assert_called_with(
+            "🚀 LIVE TRADING MODE ENABLED - Orders will be placed")
+        self.assertFalse(self.engine.dry_run)
+
     def test_session_fails_closed_when_broker_positions_unavailable(self):
         """A failed broker positions fetch must skip entries, touch no
         exits/orders, and persist nothing."""
