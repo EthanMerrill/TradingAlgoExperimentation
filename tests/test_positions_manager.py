@@ -156,6 +156,33 @@ class TestAttributionFromBrokerOrder(_Base):
         (pos,) = self.manager.get_and_reconcile_positions()
         self.assertEqual(pos.strategy_name, "momentum_rank")
 
+    def test_stale_metadata_from_earlier_trade_is_replaced(self):
+        """KIM: an RSI trade closed while the DB was down left its metadata;
+        momentum_rank then bought KIM again.  The tagged entry wins."""
+        self.store.metadata["KIM"] = _meta(
+            "KIM", quantity=12.0, entry_price=24.1,
+            entry_client_order_id="KIM-BUY-old", entry_order_id="o-old")
+        self.data.get_entry_order_info.return_value = {
+            "submitted_at": datetime(2026, 12, 21, 14, 39, 34),
+            "filled_avg_price": 24.58, "order_id": "o-new",
+            "client_order_id": "MR_KIM-BUY-20261221093934"}
+        self.broker(("KIM", 12.0, 24.58, 24.6))
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertEqual(pos.strategy_name, "momentum_rank")
+        self.assertEqual(self.store.metadata["KIM"]["strategy_name"],
+                         "momentum_rank")
+
+    def test_matching_metadata_is_kept_and_checked_once(self):
+        self.store.metadata["VSH"] = _meta(
+            "VSH", strategy_name="momentum_rank", quantity=11.0,
+            entry_price=26.33)
+        self.broker(("VSH", 11.0, 26.33, 26.5))
+        self.manager.get_and_reconcile_positions()
+        self.manager._reconciled_at = None
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertEqual(pos.strategy_name, "momentum_rank")
+        self.assertEqual(self.data.get_entry_order_info.call_count, 1)
+
     def test_snapshot_attribution_wins_over_order_id(self):
         self.store.find_snapshot_attribution = (
             lambda *a: {"strategy_name": "rsi_mean_reversion",

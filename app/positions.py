@@ -186,6 +186,9 @@ class PositionsManager:
         # Symbols already looked up this process (attribution recovery /
         # exit repair), so a miss is not re-queried on every reconcile.
         self._attribution_tried: set = set()
+        # Symbols whose stored metadata was checked against the broker's
+        # strategy-tagged entry order (once per symbol per process).
+        self._entry_owner_checked: set = set()
         self._exit_repair_tried: set = set()
 
     # ------------------------------------------------------------------
@@ -377,7 +380,7 @@ class PositionsManager:
             found.get("entry_client_order_id"))
         return found
 
-    def _attribution_from_broker_order(self, row) -> Optional[dict]:
+    def _attribution_from_broker_order(self, row, quiet: bool = False) -> Optional[dict]:
         symbol = str(row["symbol"])
         getter = getattr(self.data_provider, 'get_entry_order_info', None)
         if getter is None:
@@ -403,9 +406,10 @@ class PositionsManager:
             "entry_date": _aware(info.get("submitted_at")),
         }
         found = {k: v for k, v in found.items() if v is not None}
-        logger.warning(
-            "%s: recovered attribution '%s' from the broker entry order %s — "
-            "its metadata had not been saved", symbol, strategy, coid)
+        if not quiet:
+            logger.warning(
+                "%s: recovered attribution '%s' from the broker entry order "
+                "%s — its metadata had not been saved", symbol, strategy, coid)
         return found
 
     # ------------------------------------------------------------------
@@ -530,6 +534,25 @@ class PositionsManager:
                         "%s: stored metadata side=%s but broker is %s — stale "
                         "metadata; archiving it and adopting the broker "
                         "position fresh", symbol, meta_side, broker_side)
+                    self._archive_closed([symbol], stored, prior_open)
+                    stored.pop(symbol, None)
+            # Metadata left from an earlier round trip whose close was never
+            # recorded (DB down): the broker's newest entry was placed by a
+            # different strategy.  Archive the old trip and adopt fresh.
+            for symbol, row in live.items():
+                if symbol not in stored or symbol in self._entry_owner_checked:
+                    continue
+                self._entry_owner_checked.add(symbol)
+                owner = self._attribution_from_broker_order(row, quiet=True)
+                meta_strategy = _text(stored[symbol].get("strategy_name"))
+                if owner and owner["strategy_name"] != meta_strategy:
+                    logger.warning(
+                        "%s: stored metadata says '%s' but the broker's entry "
+                        "order %s was placed by '%s' — stale metadata from an "
+                        "earlier trade; archiving it and adopting the position "
+                        "fresh", symbol, meta_strategy,
+                        owner.get("entry_client_order_id"),
+                        owner["strategy_name"])
                     self._archive_closed([symbol], stored, prior_open)
                     stored.pop(symbol, None)
             gone = [s for s in stored if s not in live and s not in pending
