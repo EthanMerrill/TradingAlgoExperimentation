@@ -30,6 +30,18 @@ import pandas as pd
 
 from config import globalConfig  # type: ignore
 from order import strategy_from_client_order_id
+
+# Entries placed before client_order_ids carried a strategy code, whose
+# metadata was never saved (dev's DB was unreachable 2026-12-10..21).  Keyed
+# by Alpaca order id.  Once reconcile has saved their metadata this map is no
+# longer consulted for them; entries can be removed after those positions close.
+_LEGACY_ENTRY_ATTRIBUTION = {
+    # dev paper, momentum_rank rebalance of 2026-12-21
+    "818492b0-d72e-4ed9-8ac1-840a0dfc6798": "momentum_rank",  # VSH
+    "94ea099c-4207-4f8a-b161-7b53d12b048d": "momentum_rank",  # TWST
+    "ea4156b9-84a2-45f9-b0f7-117d74dc0acd": "momentum_rank",  # KIM
+    "43cfd7e9-58f7-45e5-b557-7c88af0635eb": "momentum_rank",  # STM
+}
 from storage.backend import closed_trade_key
 from utils import parse_dt
 
@@ -380,7 +392,8 @@ class PositionsManager:
         if not isinstance(info, dict):
             return None
         coid = _text(info.get("client_order_id"))
-        strategy = strategy_from_client_order_id(coid)
+        strategy = (strategy_from_client_order_id(coid)
+                    or _LEGACY_ENTRY_ATTRIBUTION.get(_text(info.get("order_id")) or ""))
         if not strategy:
             return None
         found = {

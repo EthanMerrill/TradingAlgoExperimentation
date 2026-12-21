@@ -146,6 +146,16 @@ class TestAttributionFromBrokerOrder(_Base):
         (pos,) = self.manager.get_and_reconcile_positions()
         self.assertEqual(pos.strategy_name, UNATTRIBUTED)
 
+    def test_known_legacy_entry_order_is_attributed(self):
+        self.data.get_entry_order_info.return_value = {
+            "submitted_at": datetime(2026, 12, 21, 14, 39, 14),
+            "filled_avg_price": 26.33,
+            "order_id": "818492b0-d72e-4ed9-8ac1-840a0dfc6798",
+            "client_order_id": "VSH-BUY-20261221093914763954"}
+        self.broker(("VSH", 11.0, 26.33, 26.5))
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertEqual(pos.strategy_name, "momentum_rank")
+
     def test_snapshot_attribution_wins_over_order_id(self):
         self.store.find_snapshot_attribution = (
             lambda *a: {"strategy_name": "rsi_mean_reversion",
