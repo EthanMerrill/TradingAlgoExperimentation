@@ -80,6 +80,32 @@ class TestPostgresStorage(unittest.TestCase):
         self.assertTrue(s._connected)
         self._conn.execute.assert_called()
 
+    @patch("config.globalConfig")
+    def test_reconnects_after_failed_startup(self, cfg):
+        # DB not up yet when the app starts (host reboot): later calls retry.
+        cfg.DATABASE_URL = "postgresql://u:p@h/db"
+        cfg.ENVIRONMENT = "dev"
+        sys.modules["asyncpg"].create_pool = AsyncMock(
+            side_effect=OSError("Connect call failed"))
+        s = self.PostgresStorage(database_url="postgresql://u:p@h/db")
+        self.assertFalse(s._connected)
+
+        # Within the throttle window: no retry.
+        sys.modules["asyncpg"].create_pool = AsyncMock(return_value=self._pool)
+        self.assertIsNone(s.load_closed_trades())
+        sys.modules["asyncpg"].create_pool.assert_not_called()
+
+        # After the window: the next call reconnects and is served.
+        s._last_connect_attempt -= s._RECONNECT_INTERVAL + 1
+        self._conn.fetch.return_value = []
+        self.assertEqual(s.load_closed_trades(), [])
+        self.assertTrue(s._connected)
+        self.assertTrue(s.db_browse_enabled())
+
+    def test_disconnected_without_dsn_never_retries(self):
+        s = self._disconnected()
+        self.assertFalse(s._ensure_connected())
+
     # --- save_backtest_results ---
 
     def test_save_bt_disconnected(self):

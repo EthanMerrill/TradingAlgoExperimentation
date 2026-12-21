@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import threading
+import time
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
@@ -508,6 +509,8 @@ class PostgresStorage(StorageBackend):
         self._env = globalConfig.ENVIRONMENT
         self._connected = False
         self._pool = None
+        self._last_connect_attempt = 0.0
+        self._connect_lock = threading.Lock()
 
         if not self._dsn:
             logger.error(
@@ -516,12 +519,44 @@ class PostgresStorage(StorageBackend):
             )
             return
 
+        self._try_connect()
+
+    # Seconds between reconnect attempts while the database is unreachable.
+    _RECONNECT_INTERVAL = 30.0
+
+    def _try_connect(self) -> bool:
+        """Create the pool and ensure the schema; return True on success."""
+        self._last_connect_attempt = time.monotonic()
         try:
             _sync(self._init_pool_and_schema())
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.error(
                 "Failed to initialise Postgres pool / schema: %s", exc)
             self._connected = False
+        return self._connected
+
+    def _ensure_connected(self) -> bool:
+        """Return True if connected, retrying the connection when it is not.
+
+        A failed connect at startup (e.g. the app container came up before
+        the database after a host reboot) used to leave the backend
+        disconnected for the life of the process, so nothing was saved and
+        the dashboard showed no positions or history.  Retries are throttled
+        to one every ``_RECONNECT_INTERVAL`` seconds.  Call only from sync
+        code, never from a coroutine on the DB loop.
+        """
+        if self._connected:
+            return True
+        if not self._dsn:
+            return False
+        with self._connect_lock:
+            if self._connected:
+                return True
+            if (time.monotonic() - self._last_connect_attempt
+                    < self._RECONNECT_INTERVAL):
+                return False
+            logger.info("Postgres not connected — retrying connection")
+            return self._try_connect()
 
     # -- pool & schema -------------------------------------------------------
 
@@ -591,11 +626,11 @@ class PostgresStorage(StorageBackend):
 
     def db_browse_enabled(self) -> bool:
         """Postgres supports the dashboard "Database" tab."""
-        return self._connected
+        return self._ensure_connected()
 
     def db_list_tables(self) -> List[str]:
         """List browsable application tables (public schema, base tables only)."""
-        if not self._connected:
+        if not self._ensure_connected():
             return []
         sql = """
             SELECT table_name
@@ -619,7 +654,7 @@ class PostgresStorage(StorageBackend):
         The table name is validated against ``db_list_tables()`` before being
         interpolated into SQL, so it can never be a raw injection vector.
         """
-        if not self._connected:
+        if not self._ensure_connected():
             raise ValueError("Database not connected")
 
         tables = self.db_list_tables()
@@ -688,7 +723,7 @@ class PostgresStorage(StorageBackend):
     def save_backtest_results(
         self, results: "List[BacktestResult]", timestamp: Optional[str] = None
     ) -> bool:
-        if not self._connected:
+        if not self._ensure_connected():
             logger.error(
                 "Postgres not connected — cannot save backtest results")
             return False
@@ -749,7 +784,7 @@ class PostgresStorage(StorageBackend):
         another's history. ``run_timestamp`` is a fixed-width
         ``YYYYMMDD_HHMMSS`` string, so the ``<`` comparison is chronological.
         """
-        if not self._connected:
+        if not self._ensure_connected():
             logger.error(
                 "Postgres not connected — cannot prune backtest results")
             return 0
@@ -784,7 +819,7 @@ class PostgresStorage(StorageBackend):
     # -- load_backtest_results -----------------------------------------------
 
     def load_backtest_results(self, filename: str) -> "List[BacktestResult]":
-        if not self._connected:
+        if not self._ensure_connected():
             logger.error(
                 "Postgres not connected — cannot load backtest results")
             return []
@@ -823,7 +858,7 @@ class PostgresStorage(StorageBackend):
         _run_number: Optional[int] = None,
         timestamp: Optional[str] = None,
     ) -> bool:
-        if not self._connected:
+        if not self._ensure_connected():
             logger.error("Postgres not connected — cannot save positions")
             return False
 
@@ -909,7 +944,7 @@ class PostgresStorage(StorageBackend):
         Idempotent: re-running the session on the same day replaces the rows
         via ON CONFLICT (environment, snapshot_date, strategy_name).
         """
-        if not self._connected:
+        if not self._ensure_connected():
             logger.error(
                 "Postgres not connected — cannot save strategy performance")
             return False
@@ -967,7 +1002,7 @@ class PostgresStorage(StorageBackend):
         self, strategy_name: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Load per-strategy daily performance rows (chronological)."""
-        if not self._connected:
+        if not self._ensure_connected():
             return []
 
         col_list = ", ".join(STRATEGY_PERFORMANCE_FIELDS)
@@ -994,7 +1029,7 @@ class PostgresStorage(StorageBackend):
 
     def save_orders(self, orders, timestamp: Optional[str] = None) -> bool:
         """Persist broker orders, upserting by (environment, client_order_id)."""
-        if not self._connected:
+        if not self._ensure_connected():
             logger.error("Postgres not connected — cannot save orders")
             return False
 
@@ -1037,7 +1072,7 @@ class PostgresStorage(StorageBackend):
         self, symbol: Optional[str] = None, status: Optional[str] = None
     ) -> List[Any]:
         """Load orders, optionally filtered by symbol and/or status."""
-        if not self._connected:
+        if not self._ensure_connected():
             return []
 
         col_list = ", ".join(ORDER_FIELDS)
@@ -1063,7 +1098,7 @@ class PostgresStorage(StorageBackend):
     def save_metadata(
         self, metadata: dict, timestamp: Optional[str] = None
     ) -> bool:
-        if not self._connected:
+        if not self._ensure_connected():
             logger.error("Postgres not connected — cannot save metadata")
             return False
 
@@ -1093,7 +1128,7 @@ class PostgresStorage(StorageBackend):
         self, limit: Optional[int] = None, timestamp: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Load stored session metadata rows, newest first (see ABC)."""
-        if not self._connected:
+        if not self._ensure_connected():
             return []
 
         query = (
@@ -1149,7 +1184,7 @@ class PostgresStorage(StorageBackend):
         (JSON-serializable dict). Optional: ``strategy_name``, ``queued_at``
         (ISO string).
         """
-        if not self._connected:
+        if not self._ensure_connected():
             logger.error("Postgres not connected — cannot save pending signals")
             return False
 
@@ -1207,7 +1242,7 @@ class PostgresStorage(StorageBackend):
         self, status: str = "queued"
     ) -> List[Dict[str, Any]]:
         """Load pending signals for this environment with the given status."""
-        if not self._connected:
+        if not self._ensure_connected():
             return []
 
         try:
@@ -1245,7 +1280,7 @@ class PostgresStorage(StorageBackend):
         self, ids: List[int], status: str, reason: Optional[str] = None
     ) -> bool:
         """Mark pending signals resolved (e.g. 'submitted' or 'expired')."""
-        if not self._connected:
+        if not self._ensure_connected():
             logger.error(
                 "Postgres not connected — cannot resolve pending signals")
             return False
@@ -1286,7 +1321,7 @@ class PostgresStorage(StorageBackend):
         Each dict needs ``client_order_id`` and ``symbol``; ``order_id`` is
         optional. The whole dict is stored as JSON in ``entry``.
         """
-        if not self._connected:
+        if not self._ensure_connected():
             logger.error(
                 "Postgres not connected — cannot save unsettled entries")
             return False
@@ -1320,7 +1355,7 @@ class PostgresStorage(StorageBackend):
 
     def load_unsettled_entries(self) -> List[Dict[str, Any]]:
         """Load all unsettled-entry watch records for this environment."""
-        if not self._connected:
+        if not self._ensure_connected():
             return []
         try:
             rows = _sync(self._fetch(
@@ -1334,7 +1369,7 @@ class PostgresStorage(StorageBackend):
 
     def delete_unsettled_entries(self, client_order_ids: List[str]) -> bool:
         """Remove resolved unsettled-entry watch records."""
-        if not self._connected:
+        if not self._ensure_connected():
             return False
         if not client_order_ids:
             return True
@@ -1355,7 +1390,7 @@ class PostgresStorage(StorageBackend):
 
     def save_position_metadata(self, rows: List[Dict[str, Any]]) -> bool:
         """Upsert metadata rows by (environment, symbol)."""
-        if not self._connected:
+        if not self._ensure_connected():
             logger.error("Postgres not connected — cannot save position metadata")
             return False
         if not rows:
@@ -1387,7 +1422,7 @@ class PostgresStorage(StorageBackend):
             return False
 
     def load_position_metadata(self) -> Optional[List[Dict[str, Any]]]:
-        if not self._connected:
+        if not self._ensure_connected():
             return None
         try:
             rows = _sync(self._fetch(
@@ -1399,7 +1434,7 @@ class PostgresStorage(StorageBackend):
         return [dict(r) for r in rows]
 
     def delete_position_metadata(self, symbols: List[str]) -> bool:
-        if not self._connected:
+        if not self._ensure_connected():
             return False
         if not symbols:
             return True
@@ -1414,7 +1449,7 @@ class PostgresStorage(StorageBackend):
 
     def save_closed_trade(self, trade: Dict[str, Any]) -> bool:
         """Insert a closed trade once; duplicates (same dedup key) are ignored."""
-        if not self._connected:
+        if not self._ensure_connected():
             logger.error("Postgres not connected — cannot save closed trade")
             return False
         cols = CLOSED_TRADE_FIELDS
@@ -1435,7 +1470,7 @@ class PostgresStorage(StorageBackend):
             return False
 
     def load_closed_trades(self, limit: int = 500) -> Optional[List[Dict[str, Any]]]:
-        if not self._connected:
+        if not self._ensure_connected():
             return None
         try:
             rows = _sync(self._fetch(
@@ -1451,7 +1486,7 @@ class PostgresStorage(StorageBackend):
     def update_closed_trade_exit(self, dedup_key: str, exit_price: float,
                                  exit_date: Any, realized_return: Optional[float],
                                  exit_order_id: Optional[str]) -> bool:
-        if not self._connected:
+        if not self._ensure_connected():
             return False
         try:
             status = _sync(self._execute(
@@ -1472,7 +1507,7 @@ class PostgresStorage(StorageBackend):
 
     def find_snapshot_attribution(self, symbol: str, side: str,
                                   entry_price: float) -> Optional[Dict[str, Any]]:
-        if not self._connected:
+        if not self._ensure_connected():
             return None
         try:
             rows = _sync(self._fetch(
@@ -1499,7 +1534,7 @@ class PostgresStorage(StorageBackend):
     # -- list_backtest_files -------------------------------------------------
 
     def list_backtest_files(self) -> List[str]:
-        if not self._connected:
+        if not self._ensure_connected():
             return []
 
         try:
@@ -1518,7 +1553,7 @@ class PostgresStorage(StorageBackend):
     # -- list_position_files -------------------------------------------------
 
     def list_position_files(self) -> List[str]:
-        if not self._connected:
+        if not self._ensure_connected():
             return []
 
         try:
@@ -1535,7 +1570,7 @@ class PostgresStorage(StorageBackend):
     # -- load_position_entries -----------------------------------------------
 
     def load_position_entries(self, filename: str) -> pd.DataFrame:
-        if not self._connected:
+        if not self._ensure_connected():
             logger.error("Postgres not connected — cannot load positions")
             return pd.DataFrame()
 
@@ -1570,7 +1605,7 @@ class PostgresStorage(StorageBackend):
     # -- get_latest_position_file --------------------------------------------
 
     def get_latest_position_file(self) -> Optional[str]:
-        if not self._connected:
+        if not self._ensure_connected():
             return None
 
         try:
