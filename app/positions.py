@@ -29,6 +29,7 @@ from typing import Dict, List, Optional, Tuple
 import pandas as pd
 
 from config import globalConfig  # type: ignore
+from order import strategy_from_client_order_id
 from storage.backend import closed_trade_key
 from utils import parse_dt
 
@@ -311,17 +312,25 @@ class PositionsManager:
                 "take_profit_price": tp}
 
     def _recover_attribution(self, row) -> Optional[dict]:
-        """Metadata recovered from the position snapshot written when the
-        engine opened this broker position (same symbol, side and entry price).
+        """Strategy attribution for a broker position whose metadata is missing.
 
-        Covers positions whose metadata write failed at entry.  Broker SL/TP
-        legs already in ``meta`` win; snapshot levels only fill gaps.  Looked
-        up at most once per symbol per process; None if nothing matches.
+        Tries, in order: the position snapshot written when the engine opened
+        it (same symbol, side and entry price; carries RSI params too), then
+        the strategy code in the entry order's client_order_id at the broker.
+        The broker source works even when the database is down or the
+        snapshot was never written, so a portfolio strategy still sees its
+        own holdings after a restart and does not buy them again.  Looked up
+        at most once per symbol per process; None if nothing matches.
         """
         symbol = str(row["symbol"])
         if symbol in self._attribution_tried:
             return None
         self._attribution_tried.add(symbol)
+        return (self._attribution_from_snapshot(row)
+                or self._attribution_from_broker_order(row))
+
+    def _attribution_from_snapshot(self, row) -> Optional[dict]:
+        symbol = str(row["symbol"])
         finder = getattr(self.storage_backend, 'find_snapshot_attribution', None)
         qty = _num(row.get("qty"), 0.0)
         entry_price = _num(row.get("avg_entry_price"), 0.0)
@@ -354,6 +363,36 @@ class PositionsManager:
             "%s: recovered attribution '%s' (entry order %s) from the entry "
             "snapshot — its metadata had not been saved", symbol, strategy,
             found.get("entry_client_order_id"))
+        return found
+
+    def _attribution_from_broker_order(self, row) -> Optional[dict]:
+        symbol = str(row["symbol"])
+        getter = getattr(self.data_provider, 'get_entry_order_info', None)
+        if getter is None:
+            return None
+        side = "short" if _num(row.get("qty"), 0.0) < 0 else "long"
+        try:
+            info = getter(symbol, side=side)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.warning("Broker attribution lookup failed for %s: %s",
+                           symbol, exc)
+            return None
+        if not isinstance(info, dict):
+            return None
+        coid = _text(info.get("client_order_id"))
+        strategy = strategy_from_client_order_id(coid)
+        if not strategy:
+            return None
+        found = {
+            "strategy_name": strategy,
+            "entry_client_order_id": coid,
+            "entry_order_id": _text(info.get("order_id")),
+            "entry_date": _aware(info.get("submitted_at")),
+        }
+        found = {k: v for k, v in found.items() if v is not None}
+        logger.warning(
+            "%s: recovered attribution '%s' from the broker entry order %s — "
+            "its metadata had not been saved", symbol, strategy, coid)
         return found
 
     # ------------------------------------------------------------------

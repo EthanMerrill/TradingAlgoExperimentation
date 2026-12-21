@@ -112,6 +112,14 @@ def _strategy_is_portfolio(strategy_name: Optional[str]) -> bool:
         return False
 
 
+def _storage_available() -> bool:
+    """True if the storage backend can record a new position right now."""
+    try:
+        return bool(storage.is_available())
+    except Exception:  # pylint: disable=broad-exception-caught
+        return False
+
+
 def _fmt_price(value: Any) -> str:
     return "none" if value is None else f"${float(value):.2f}"
 
@@ -848,6 +856,18 @@ class TradingEngine:
                         f"{opportunity.symbol}: entry skipped — outside RTH")
                     return False
 
+                # No new positions while storage is down: an entry we cannot
+                # record loses its metadata (stop/target, RSI params) and a
+                # restart would adopt it as 'unattributed'.  Exits still run.
+                if not _storage_available():
+                    logger.error(
+                        "Refusing %s entry for %s: storage (database) is "
+                        "unavailable", label, opportunity.symbol)
+                    self._last_order_error = (
+                        f"{opportunity.symbol}: entry blocked — database "
+                        "unavailable")
+                    return False
+
                 # Portfolio kill switch: blocks NEW entries only.
                 risk_reason = self._risk_guard.entry_block_reason()
                 if risk_reason:
@@ -860,6 +880,7 @@ class TradingEngine:
                         opportunity.symbol,
                         "BUY" if side == OrderSide.BUY else "SELL",
                         datetime.now(),
+                        strategy=opportunity.strategy_name,
                     )
                 )
 

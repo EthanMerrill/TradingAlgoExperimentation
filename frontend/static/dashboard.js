@@ -74,6 +74,7 @@ const $ = (sel) => document.querySelector(sel);
 const dom = {
     envBadge: $('#env-badge'),
     paperBadge: $('#paper-badge'),
+    dbBadge: $('#db-badge'),
     statusDot: $('#status-dot'),
     lastRunStatus: $('#last-run-status'),
     lastRunDuration: $('#last-run-duration'),
@@ -846,6 +847,9 @@ async function fetchHealth() {
         const paper = data.paper_trade !== false;
         dom.paperBadge.textContent = paper ? 'PAPER' : 'LIVE';
         dom.paperBadge.className = paper ? 'paper-badge' : 'paper-badge live';
+
+        // Database: only an explicit false means down (older servers omit it)
+        dom.dbBadge.hidden = data.db_connected !== false;
 
         // Status
         const status = data.last_run_status || 'unknown';

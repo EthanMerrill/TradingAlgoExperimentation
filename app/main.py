@@ -836,6 +836,19 @@ def _bar_loop_worker(algorithm: 'TradingAlgorithm', shared_state: dict):
 PORTFOLIO_REBALANCE_DEADLINE = (12, 0)
 
 
+def _rebalance_already_filled_today(name: str, now_et: datetime) -> bool:
+    """True if Alpaca has a (partly) filled order placed today whose
+    client_order_id carries ``name``'s strategy code (see order.py)."""
+    from order import STRATEGY_ORDER_CODES, strategy_from_client_order_id  # pylint: disable=import-outside-toplevel
+    if name not in STRATEGY_ORDER_CODES:
+        return False
+    start = now_et.replace(hour=0, minute=0, second=0, microsecond=0)
+    coids = data_provider.get_filled_client_order_ids_since(start)
+    if coids is None:
+        return False
+    return any(strategy_from_client_order_id(c) == name for c in coids)
+
+
 def _run_portfolio_rebalances(algorithm: 'TradingAlgorithm', now: datetime,
                               done: Dict[str, str]) -> None:
     """Run each enabled ``portfolio`` strategy's rebalance once per session.
@@ -859,6 +872,19 @@ def _run_portfolio_rebalances(algorithm: 'TradingAlgorithm', now: datetime,
         if not strategy.is_rebalance_due(now):
             done[name] = today
             continue
+        # First look this process takes at today's rebalance: if the broker
+        # shows this strategy's entries already filled today, an earlier
+        # process (before a restart/redeploy) ran it — don't run it twice.
+        checked_key = f"_broker_checked:{name}"
+        if done.get(checked_key) != today:
+            done[checked_key] = today
+            if _rebalance_already_filled_today(name, now_et):
+                logger.warning(
+                    "🔁 %s: broker shows this strategy's entries filled today "
+                    "— rebalance already ran before a restart; skipping it",
+                    name)
+                done[name] = today
+                continue
         if (now_et.hour, now_et.minute) >= PORTFOLIO_REBALANCE_DEADLINE:
             logger.error("🔁 %s: rebalance not completed by %02d:%02d ET — skipped "
                          "this session", name, *PORTFOLIO_REBALANCE_DEADLINE)

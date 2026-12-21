@@ -761,6 +761,15 @@ class StorageBackend(ABC):
             f"Unknown STORAGE_BACKEND '{backend}'. Expected 'postgres'."
         )
 
+    def is_available(self) -> bool:
+        """True if the backend can read and write right now.
+
+        The trading engine refuses NEW entries while this is False, since an
+        entry it cannot record loses its strategy attribution.  Default True
+        so test doubles need no changes.
+        """
+        return True
+
     # ------------------------------------------------------------------
     # Optional DB-browse support (used by the dashboard "Database" tab).
     #

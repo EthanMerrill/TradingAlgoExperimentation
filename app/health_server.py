@@ -49,6 +49,16 @@ def _check_auth(username: str, password: str) -> bool:
     return user_ok and pass_ok
 
 
+def _db_connected(storage_backend) -> bool:
+    """Whether the storage backend can currently read/write (for /health)."""
+    if storage_backend is None:
+        return False
+    try:
+        return bool(storage_backend.is_available())
+    except Exception:  # pylint: disable=broad-exception-caught
+        return False
+
+
 def _auth_required(f):
     """Decorator that enforces HTTP Basic Auth on a Flask route.
 
@@ -390,6 +400,7 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
             overall_status = 'running'
 
         strategies_enabled = _enabled_strategies()
+        db_connected = _db_connected(storage_backend)
 
         if result is None:
             return jsonify({
@@ -401,6 +412,7 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
                 'environment': env,
                 'paper_trade': paper,
                 'strategies_enabled': strategies_enabled,
+                'db_connected': db_connected,
             })
         return jsonify({
             'status': overall_status,
@@ -411,6 +423,7 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
             'environment': env,
             'paper_trade': paper,
             'strategies_enabled': strategies_enabled,
+            'db_connected': db_connected,
         })
 
     # ---------- /api/positions (auth required) ----------

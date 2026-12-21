@@ -216,5 +216,36 @@ class TestPositionTagging(unittest.TestCase):
         self.assertEqual(created.strategy_name, "test_sig_a")
 
 
+    def test_entry_order_id_carries_strategy_code(self):
+        self.engine.set_dry_run_mode(False)
+        self.engine.trading_client = Mock()
+        self.engine.trading_client.submit_order.return_value = Mock(id="o1")
+        opp = TradingOpportunity(
+            symbol="VSH", backtest_return=0, alpha=0, win_rate=0,
+            entry_price=26.0, stop_loss_price=None, take_profit_price=None,
+            strategy_name="momentum_rank")
+        with patch.object(self.engine, '_make_unique_client_order_id',
+                          side_effect=lambda base: base), \
+                patch.object(self.engine, '_wait_for_entry_fill',
+                             return_value=(26.0, 11.0, 'filled')), \
+                patch('trading_engine.storage.save_orders'):
+            self.assertTrue(self.engine.place_buy_order(opp, 11))
+        request = self.engine.trading_client.submit_order.call_args[0][0]
+        self.assertTrue(request.client_order_id.startswith("MR_VSH-BUY-"),
+                        request.client_order_id)
+
+    def test_no_new_entry_while_storage_unavailable(self):
+        """Entries are refused while the database is down (exits still run)."""
+        self.engine.set_dry_run_mode(False)
+        self.engine.trading_client = Mock()
+        opp = TradingOpportunity(
+            symbol="VSH", backtest_return=0, alpha=0, win_rate=0,
+            entry_price=26.0, stop_loss_price=None, take_profit_price=None,
+            strategy_name="momentum_rank")
+        with patch('trading_engine._storage_available', return_value=False):
+            self.assertFalse(self.engine.place_buy_order(opp, 11))
+        self.engine.trading_client.submit_order.assert_not_called()
+        self.assertIn("database unavailable", self.engine._last_order_error)
+
 if __name__ == "__main__":
     unittest.main()

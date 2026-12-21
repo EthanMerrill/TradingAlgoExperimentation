@@ -44,6 +44,19 @@ class TestHealthEndpoint(unittest.TestCase):
         self.assertEqual(data['last_run_backtest_count'], 42)
         self.assertEqual(data['last_run_duration_seconds'], 123.4)
 
+    def test_health_reports_db_connection(self):
+        """/health says whether the database is reachable (2026-12-21: dev
+        ran 10 days without its DB and nothing surfaced it)."""
+        for available, expected in ((True, True), (False, False)):
+            storage = Mock()
+            storage.is_available.return_value = available
+            client = create_app(shared_state=None,
+                                storage_backend=storage).test_client()
+            self.assertIs(client.get('/health').get_json()['db_connected'],
+                          expected)
+        no_storage = create_app(shared_state=None).test_client()
+        self.assertFalse(no_storage.get('/health').get_json()['db_connected'])
+
     def test_health_no_auth_required(self):
         """GET /health should work without any Authorization header."""
         resp = self.client.get('/health')

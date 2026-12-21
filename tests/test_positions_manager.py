@@ -116,6 +116,45 @@ class _Base(unittest.TestCase):
         self.data.get_current_positions_df.return_value = _broker(*rows)
 
 
+class TestAttributionFromBrokerOrder(_Base):
+    """2026-12-21: dev's DB was down for 10 days, so momentum entries had no
+    metadata; a restart adopted them as 'unattributed' and momentum_rank
+    would have bought them again.  The entry order's id names the owner."""
+
+    def setUp(self):
+        super().setUp()
+        self.data.get_entry_order_info.return_value = {
+            "submitted_at": datetime(2026, 12, 21, 14, 39, 14),
+            "filled_avg_price": 26.33, "order_id": "o-vsh",
+            "client_order_id": "MR_VSH-BUY-20261221093914868000"}
+
+    def test_new_broker_position_attributed_from_order_id(self):
+        self.broker(("VSH", 11.0, 26.33, 26.5))
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertEqual(pos.strategy_name, "momentum_rank")
+        self.assertEqual(pos.client_order_id,
+                         "MR_VSH-BUY-20261221093914868000")
+        self.assertEqual(self.store.metadata["VSH"]["strategy_name"],
+                         "momentum_rank")
+
+    def test_untagged_entry_order_stays_unattributed(self):
+        self.data.get_entry_order_info.return_value = {
+            "submitted_at": datetime(2026, 12, 3, 14, 31),
+            "filled_avg_price": 36.33, "order_id": "o-rexr",
+            "client_order_id": "REXR-BUY-20261203093120027732"}
+        self.broker(("REXR", 8.0, 36.33, 36.0))
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertEqual(pos.strategy_name, UNATTRIBUTED)
+
+    def test_snapshot_attribution_wins_over_order_id(self):
+        self.store.find_snapshot_attribution = (
+            lambda *a: {"strategy_name": "rsi_mean_reversion",
+                        "client_order_id": "VSH-BUY-1", "rsi_period": 5})
+        self.broker(("VSH", 11.0, 26.33, 26.5))
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertEqual(pos.strategy_name, "rsi_mean_reversion")
+
+
 class TestPosition(unittest.TestCase):
     def test_short_side_derived_from_quantity(self):
         self.assertEqual(_pos("short").side, "short")

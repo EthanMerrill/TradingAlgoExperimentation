@@ -412,6 +412,32 @@ class DataProvider:
                 raise
             return pd.DataFrame()
 
+    def get_filled_client_order_ids_since(self, after: datetime,
+                                          limit: int = 500) -> Optional[List[str]]:
+        """client_order_ids of orders submitted after ``after`` that filled
+        at least partly.  None if the broker could not be read (callers must
+        treat that as "unknown", not "none")."""
+        try:
+            if self.trading_client is None:
+                return None
+            from alpaca.trading.requests import GetOrdersRequest
+            request = GetOrdersRequest(status='all', after=after, limit=limit,
+                                       direction='desc')
+            orders = self.trading_client.get_orders(filter=request) or []
+            out = []
+            for order in orders:
+                try:
+                    filled = float(getattr(order, 'filled_qty', 0) or 0)
+                except (TypeError, ValueError):
+                    filled = 0.0
+                coid = getattr(order, 'client_order_id', None)
+                if filled > 0 and coid:
+                    out.append(str(coid))
+            return out
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            logger.error("Error listing orders since %s: %s", after, e)
+            return None
+
     def get_filled_orders_for_symbol(self, symbol: str, limit: int = 50) -> pd.DataFrame:
         """
         Get filled orders for a specific symbol from Alpaca order history.
@@ -480,6 +506,16 @@ class DataProvider:
             Tuple of (submitted_at datetime, filled_avg_price float) for the entry order,
             or None if no matching order is found.
         """
+        info = self.get_entry_order_info(symbol, side)
+        if info is None:
+            return None
+        return (info['submitted_at'], info['filled_avg_price'])
+
+    def get_entry_order_info(self, symbol: str, side: str = "long") -> Optional[Dict[str, Any]]:
+        """Like ``get_entry_order_for_symbol`` but as a dict that also carries
+        the entry's ``order_id`` and ``client_order_id`` (whose prefix names
+        the strategy that placed it; see ``order.strategy_from_client_order_id``).
+        """
         try:
             orders_df = self.get_filled_orders_for_symbol(symbol, limit=50)
             if orders_df.empty:
@@ -526,7 +562,17 @@ class DataProvider:
                 symbol, side, submitted_at, filled_avg_price,
                 latest['filled_qty']
             )
-            return (submitted_at, filled_avg_price)
+
+            def _opt_str(key: str) -> Optional[str]:
+                val = latest.get(key) if hasattr(latest, 'get') else None
+                return None if val is None or pd.isna(val) else str(val)
+
+            return {
+                'submitted_at': submitted_at,
+                'filled_avg_price': filled_avg_price,
+                'order_id': _opt_str('order_id'),
+                'client_order_id': _opt_str('client_order_id'),
+            }
 
         except Exception as e:
             logger.error(

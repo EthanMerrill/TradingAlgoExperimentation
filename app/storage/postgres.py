@@ -624,6 +624,10 @@ class PostgresStorage(StorageBackend):
 
     # -- dashboard DB browsing (read-only) -----------------------------------
 
+    def is_available(self) -> bool:
+        """Connected to Postgres (retrying the connection if it is not)."""
+        return self._ensure_connected()
+
     def db_browse_enabled(self) -> bool:
         """Postgres supports the dashboard "Database" tab."""
         return self._ensure_connected()

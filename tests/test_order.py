@@ -12,7 +12,35 @@ from order import (  # noqa: E402
     Order,
     TERMINAL_ORDER_STATUSES,
     generate_client_order_id,
+    strategy_from_client_order_id,
 )
+
+
+class TestStrategyCodeInClientOrderId(unittest.TestCase):
+    """The entry's strategy rides in its client_order_id (broker-side)."""
+
+    def test_strategy_prefix_round_trips(self):
+        when = datetime(2026, 12, 21, 9, 39, 14, 868000)
+        for name, code in (("momentum_rank", "MR"),
+                           ("rsi_mean_reversion", "RSI")):
+            cid = generate_client_order_id("VSH", "BUY", when, strategy=name)
+            self.assertTrue(cid.startswith(f"{code}_VSH-BUY-"), cid)
+            self.assertEqual(strategy_from_client_order_id(cid), name)
+
+    def test_dotted_symbol_keeps_prefix(self):
+        cid = generate_client_order_id("BRK.B", "BUY", strategy="momentum_rank")
+        self.assertEqual(strategy_from_client_order_id(cid), "momentum_rank")
+
+    def test_unknown_strategy_gets_no_prefix(self):
+        cid = generate_client_order_id("AAPL", "BUY", strategy="test_sig_a")
+        self.assertTrue(cid.startswith("AAPL-BUY-"))
+        self.assertIsNone(strategy_from_client_order_id(cid))
+
+    def test_legacy_and_foreign_ids_are_unattributed(self):
+        for cid in (None, "", "VSH-BUY-20261221093914", "MR-BUY-1",
+                    "BRK.B-BUY-1", "c57f44d0-f44a-48fd-845b-380697",
+                    "XX_AAPL-BUY-1"):
+            self.assertIsNone(strategy_from_client_order_id(cid), cid)
 
 
 class TestGenerateClientOrderId(unittest.TestCase):

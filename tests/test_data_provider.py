@@ -790,6 +790,48 @@ class TestDataProviderOrderHistory(unittest.TestCase):
         self.assertEqual(result.iloc[0]['client_order_id'], "AAPL-BUY-1")
 
     @patch('data_provider.globalConfig')
+    def test_get_entry_order_info_includes_order_ids(self, mock_config):
+        """The entry lookup also returns the order ids (strategy-tagged)."""
+        mock_config.get_alpaca_config.return_value = self.mock_config
+        order = self._make_mock_order(
+            'VSH', 'buy', 11, 26.33, datetime(2026, 12, 21, 14, 39, 14))
+        order.id = "o-vsh"
+        order.client_order_id = "MR_VSH-BUY-20261221093914868000"
+
+        with patch('data_provider.TradingClient') as mock_trading_class:
+            mock_trading = Mock()
+            mock_trading.get_orders.return_value = [order]
+            mock_trading_class.return_value = mock_trading
+            dp = DataProvider()
+            info = dp.get_entry_order_info('VSH', side='long')
+            legacy = dp.get_entry_order_for_symbol('VSH', side='long')
+
+        self.assertEqual(info['client_order_id'],
+                         "MR_VSH-BUY-20261221093914868000")
+        self.assertEqual(info['order_id'], "o-vsh")
+        self.assertEqual(info['filled_avg_price'], 26.33)
+        self.assertEqual(legacy, (info['submitted_at'], 26.33))
+
+    @patch('data_provider.globalConfig')
+    def test_filled_client_order_ids_since(self, mock_config):
+        mock_config.get_alpaca_config.return_value = self.mock_config
+        filled = Mock(filled_qty="11", client_order_id="MR_VSH-BUY-1")
+        partial = Mock(filled_qty="2", client_order_id="MR_KIM-BUY-1")
+        unfilled = Mock(filled_qty="0", client_order_id="MR_STM-BUY-1")
+
+        with patch('data_provider.TradingClient') as mock_trading_class:
+            mock_trading = Mock()
+            mock_trading.get_orders.return_value = [filled, partial, unfilled]
+            mock_trading_class.return_value = mock_trading
+            dp = DataProvider()
+            ids = dp.get_filled_client_order_ids_since(datetime(2026, 12, 21))
+            mock_trading.get_orders.side_effect = RuntimeError("down")
+            failed = dp.get_filled_client_order_ids_since(datetime(2026, 12, 21))
+
+        self.assertEqual(ids, ["MR_VSH-BUY-1", "MR_KIM-BUY-1"])
+        self.assertIsNone(failed)
+
+    @patch('data_provider.globalConfig')
     def test_get_entry_order_for_symbol_long(self, mock_config):
         """Test finding entry order for a long position."""
         mock_config.get_alpaca_config.return_value = self.mock_config
