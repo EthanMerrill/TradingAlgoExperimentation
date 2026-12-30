@@ -24,7 +24,7 @@ class TestReadToken(unittest.TestCase):
 
     def _env(self, token=TOKEN):
         return patch.dict(os.environ, {
-            'DASHBOARD_READ_TOKEN': token, 'DASHBOARD_PASSWORD': 'pw'})
+            'DASHBOARD_READ_TOKEN': token, 'DASHBOARD_PASSWORD': 'pw'})  # pragma: allowlist secret
 
     def _status(self, path, sent=TOKEN, method='GET'):
         return self.client.open(path, method=method, headers={
