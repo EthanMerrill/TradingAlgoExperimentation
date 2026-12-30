@@ -749,6 +749,7 @@ def _bar_loop_worker(algorithm: 'TradingAlgorithm', shared_state: dict):
     bar_engine.set_dry_run_mode(bool(shared_state.get('dry_run', False)))
     last_close_date: Optional[str] = None
     last_flush_date: Optional[str] = None
+    last_exits_date: Optional[str] = None
     rebalanced: Dict[str, str] = {}
     lock = algorithm.trading_lock
     logger.info("📈 Bar-loop worker started for intraday strategies")
@@ -790,6 +791,17 @@ def _bar_loop_worker(algorithm: 'TradingAlgorithm', shared_state: dict):
                     algorithm.trading_engine.resolve_unsettled_entries()
 
                 if bar_engine.is_rth(now):
+                    # Exits and stop refreshes first (the overnight cycle
+                    # defers them: cancels only settle once the market opens),
+                    # so sales free cash and slots before new entries.
+                    if last_exits_date != today:
+                        exit_summary = (
+                            algorithm.trading_engine.manage_open_positions(as_of=now))
+                        if exit_summary.get('orders_placed') or \
+                                exit_summary.get('positions_exited'):
+                            logger.info("🛡️ Exit management: %s", exit_summary)
+                        if exit_summary.get('done', True):
+                            last_exits_date = today
                     # Submit entries queued by off-hours cycles (before the
                     # intraday cycle runs). The flush waits a few minutes past
                     # the open and keeps failed entries queued for a retry, so

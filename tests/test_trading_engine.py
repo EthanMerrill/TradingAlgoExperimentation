@@ -1207,6 +1207,7 @@ class TestOcoQtyReleaseHandling(unittest.TestCase):
 
         with patch.object(self.engine, '_get_current_price', return_value=100.0), \
                 patch.object(self.engine, '_submit_oco_with_retry') as mock_submit, \
+                patch('trading_engine.is_regular_trading_hours', return_value=False), \
                 patch('trading_engine.time.sleep'):
             ok = self.engine.place_oco_close_order(
                 'AAPL', 10, 95.0, 110.0, side='long')
