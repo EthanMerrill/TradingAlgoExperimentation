@@ -845,6 +845,17 @@ class PositionsManager:
                 held_out.add(symbol)
         return held_out
 
+    def reopen_failed_close(self, symbol: str) -> None:
+        """Undo a local close whose broker order died without a full fill.
+
+        Same outcome as the expired grace window in _settle_closing: the next
+        reconcile shows the broker position with its original metadata.
+        """
+        rec = self._closing.pop(symbol, None)
+        if rec is not None:
+            self.positions = [p for p in self.positions if p is not rec["pos"]]
+        self.invalidate_reconciliation_cache()
+
     def _archive_closed(self, symbols: List[str], stored: Dict[str, dict],
                         prior_open: Dict[str, Position]) -> None:
         """Write closed_trades for metadata symbols the broker no longer holds."""

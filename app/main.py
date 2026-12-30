@@ -794,7 +794,8 @@ def _bar_loop_worker(algorithm: 'TradingAlgorithm', shared_state: dict):
                     # Exits and stop refreshes first (the overnight cycle
                     # defers them: cancels only settle once the market opens),
                     # so sales free cash and slots before new entries.
-                    if last_exits_date != today:
+                    if last_exits_date != today or \
+                            algorithm.trading_engine.has_unconfirmed_exits():
                         exit_summary = (
                             algorithm.trading_engine.manage_open_positions(as_of=now))
                         if exit_summary.get('orders_placed') or \

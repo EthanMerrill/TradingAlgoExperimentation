@@ -160,6 +160,37 @@ class TestExitManagement(unittest.TestCase):
         close.assert_not_called()
         oco.assert_not_called()
 
+    def _slow_exit(self, order_status):
+        """Max-hold exit accepted but unfilled; then its order has a status."""
+        self._hold('BDX', days=90)
+        for name, value in (('place_market_close_order', 'o1'),
+                            ('_wait_for_order_fill_status', (None, 'new')),
+                            ('place_oco_close_order', True)):
+            p = patch.object(self.engine, name, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+        first = self.engine.manage_open_positions(as_of=at(9, 40))
+        self.assertFalse(first['done'])
+        self.engine.trading_client.get_order_by_id.return_value = (
+            SimpleNamespace(status=order_status))
+        return self.engine.manage_open_positions(as_of=at(10, 45))
+
+    def test_slow_exit_that_fills_is_done(self):
+        self.assertTrue(self._slow_exit('filled')['done'])
+        self.assertFalse(self.engine.has_unconfirmed_exits())
+        self.engine.place_market_close_order.assert_called_once()
+
+    def test_slow_exit_still_working_is_not_resubmitted(self):
+        self.assertFalse(self._slow_exit('new')['done'])
+        self.assertTrue(self.engine.has_unconfirmed_exits())
+        self.engine.place_market_close_order.assert_called_once()
+        self.engine.place_oco_close_order.assert_not_called()
+
+    def test_slow_exit_that_dies_is_retried_at_once(self):
+        self._slow_exit('canceled')
+        self.pm.reopen_failed_close.assert_called_once_with('BDX')
+        self.assertEqual(self.engine.place_market_close_order.call_count, 2)
+
     # -- market-hours building blocks ---------------------------------------
 
     def test_failed_opposite_exit_restores_stop(self):

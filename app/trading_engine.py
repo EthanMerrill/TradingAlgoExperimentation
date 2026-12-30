@@ -236,6 +236,9 @@ class TradingEngine:
         # market was closed, executed after the next open. In memory only: a
         # restart drops them, and the position keeps its stop.
         self._deferred_opposite_exits: Dict[str, str] = {}
+        # symbol -> close order id: exits not confirmed filled in time,
+        # followed up by manage_open_positions until they fill or die.
+        self._exit_orders: Dict[str, str] = {}
 
     def set_positions_manager(self, manager: PositionsManager) -> None:
         """Inject a shared PositionsManager instance (single source of state)."""
@@ -1563,6 +1566,8 @@ class TradingEngine:
                 "Close order %s for %s not confirmed filled (status=%s) — "
                 "closing locally with estimated exit price",
                 order_id, symbol, fill_status)
+            if not self.dry_run:
+                self._exit_orders[symbol] = order_id
 
         if not self.dry_run:
             position.exit_reason = reason
@@ -2358,7 +2363,9 @@ class TradingEngine:
         daily_positions = [
             p for p in current_positions
             if not getattr(p, 'intraday', False)
-            and not _strategy_is_portfolio(getattr(p, 'strategy_name', None))]
+            and not _strategy_is_portfolio(getattr(p, 'strategy_name', None))
+            # A close order is still working: replacing it risks a double exit.
+            and p.symbol not in self._exit_orders]
         now = datetime.now(timezone.utc)
         positions_to_close = []
         for position in daily_positions:
@@ -2441,6 +2448,40 @@ class TradingEngine:
     EXIT_FAST_RETRY_MINUTES = 60.0
     EXIT_SLOW_RETRY_MINUTES = 30.0
 
+    def has_unconfirmed_exits(self) -> bool:
+        """True while a submitted close order still needs following up."""
+        return bool(self._exit_orders)
+
+    def _follow_up_exits(self) -> bool:
+        """Check close orders that had not filled in time.
+
+        Filled: done. Dead without a full fill: the position is reopened
+        locally so it is exited or protected again. Still working (or not
+        pollable): left alone. Returns True if any position was reopened.
+        """
+        reopened = False
+        for symbol, order_id in list(self._exit_orders.items()):
+            try:
+                order = self.trading_client.get_order_by_id(order_id)
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                logger.warning(
+                    "Could not check close order %s for %s: %s",
+                    order_id, symbol, e)
+                continue
+            status = _status_str(getattr(order, 'status', None))
+            if status == 'filled':
+                logger.info("Close order %s for %s filled", order_id, symbol)
+                del self._exit_orders[symbol]
+            elif status in _TERMINAL_ORDER_STATUSES:
+                logger.error(
+                    "🚨 Close order %s for %s ended '%s' without a full fill "
+                    "— position is open again", order_id, symbol, status)
+                del self._exit_orders[symbol]
+                self._positions_manager.reopen_failed_close(symbol)
+                self._exits_handled.discard(symbol)
+                reopened = True
+        return reopened
+
     def manage_open_positions(self, as_of: Optional[datetime] = None) -> Dict[str, Any]:
         """Run the day's exits and stop/take-profit refresh after the open.
 
@@ -2464,6 +2505,7 @@ class TradingEngine:
             self._exits_date = today
             self._exits_handled = set()
             self._exits_last_attempt = None
+        reopened = self._follow_up_exits()
         last = self._exits_last_attempt
         waiting = (
             minutes_open < float(getattr(
@@ -2471,7 +2513,7 @@ class TradingEngine:
             or (last is not None
                 and minutes_open > self.EXIT_FAST_RETRY_MINUTES
                 and minutes_open - last < self.EXIT_SLOW_RETRY_MINUTES))
-        if waiting:
+        if waiting and not reopened:
             summary['done'] = False
             return summary
         self._exits_last_attempt = minutes_open
@@ -2485,7 +2527,8 @@ class TradingEngine:
             return summary
 
         pending = [p for p in positions or []
-                   if not p.closed and p.symbol not in self._exits_handled]
+                   if not p.closed and p.symbol not in self._exits_handled
+                   and p.symbol not in self._exit_orders]
 
         exited, retry = set(), set()
         for position in pending:
@@ -2511,6 +2554,8 @@ class TradingEngine:
         retry |= set(summary['exits_failed'])
         self._exits_handled |= {p.symbol for p in pending} - retry
 
+        if self._exit_orders:
+            summary['done'] = False
         if retry:
             summary['done'] = False
             logger.error(
