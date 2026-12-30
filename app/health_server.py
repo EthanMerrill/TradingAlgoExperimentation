@@ -82,6 +82,35 @@ def _auth_required(f):
     return decorated
 
 
+_MIN_READ_TOKEN_LENGTH = 32
+
+
+def _has_read_token() -> bool:
+    """True if the request carries the DASHBOARD_READ_TOKEN bearer token."""
+    token = os.getenv('DASHBOARD_READ_TOKEN', '')
+    if len(token) < _MIN_READ_TOKEN_LENGTH:
+        return False  # unset or too weak: token access stays off
+    scheme, _, sent = request.headers.get('Authorization', '').partition(' ')
+    return scheme.lower() == 'bearer' and hmac.compare_digest(
+        sent.strip().encode('utf-8'), token.encode('utf-8'))
+
+
+def _read_token_or_auth_required(f):
+    """Accept the read-only token, else fall back to the dashboard login.
+
+    Use ONLY on read-only GET routes: the token must never reach a route that
+    can trade, start a cycle or change data.
+    """
+    with_login = _auth_required(f)
+
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if _has_read_token():
+            return f(*args, **kwargs)
+        return with_login(*args, **kwargs)
+    return decorated
+
+
 # ---------------------------------------------------------------------------
 # Serialization helpers
 # ---------------------------------------------------------------------------
@@ -445,8 +474,8 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
     # ---------- /api/db/tables (auth required, read-only) ----------
     # Backs the dashboard "Database" tab: lists browsable tables.
 
-    @app.route('/api/db/tables')
-    @_auth_required
+    @app.route('/api/db/tables', methods=['GET'])
+    @_read_token_or_auth_required
     def api_db_tables():
         if storage_backend is None or not storage_backend.db_browse_enabled():
             return jsonify({
@@ -465,8 +494,8 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
     # ---------- /api/db/table/<name> (auth required, read-only) ----------
     # Returns a page of rows from a browsable table.
 
-    @app.route('/api/db/table/<path:name>')
-    @_auth_required
+    @app.route('/api/db/table/<path:name>', methods=['GET'])
+    @_read_token_or_auth_required
     def api_db_table(name):
         if storage_backend is None or not storage_backend.db_browse_enabled():
             return jsonify({

@@ -156,7 +156,8 @@ The dashboard has two tabs:
 - **Database** — a read-only table browser (requires `storage_backend: "postgres"`):
   pick a table, page through rows, refresh. Backed by `GET /api/db/tables` and
   `GET /api/db/table/<name>?limit=&offset=` (auth required, SELECT-only,
-  allowlist-validated table names).
+  allowlist-validated table names). Scripts can read these two endpoints, and
+  nothing else, with `Authorization: Bearer $DASHBOARD_READ_TOKEN`.
 
 Check cycle status and last-run results at `GET /health` (no auth required):
 
