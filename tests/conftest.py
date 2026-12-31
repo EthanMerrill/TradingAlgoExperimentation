@@ -40,11 +40,8 @@ _ENV_TO_CLEAR = (
 # any app module is imported (conftest is loaded before test collection).
 os.environ['ENVIRONMENT'] = 'dev'
 if not LIVE_TESTS_ENABLED:
-    try:
-        import dotenv
-        dotenv.load_dotenv = lambda *_args, **_kwargs: False
-    except ImportError:
-        pass  # the secret-logging check runs with pytest alone installed
+    import dotenv
+    dotenv.load_dotenv = lambda *_args, **_kwargs: False
     for _name in _ENV_TO_CLEAR:
         os.environ.pop(_name, None)
 

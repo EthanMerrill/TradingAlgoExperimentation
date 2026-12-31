@@ -265,43 +265,6 @@ class TestDataProvider(unittest.TestCase):
             self.assertEqual(request.adjustment, Adjustment.SPLIT)
 
     @patch('data_provider.globalConfig')
-    def test_get_current_price(self, mock_config):
-        """Test getting current price for a symbol."""
-        mock_config.get_alpaca_config.return_value = self.mock_config
-
-        # Mock the snapshot response
-        mock_snapshot = Mock()
-        mock_snapshot.latest_trade.price = 151.50
-        mock_response = {'AAPL': mock_snapshot}
-
-        with patch('data_provider.StockHistoricalDataClient') as mock_client_class:
-            mock_client = Mock()
-            mock_client.get_stock_snapshots.return_value = mock_response
-            mock_client_class.return_value = mock_client
-
-            data_provider = DataProvider()
-
-            result = data_provider.get_current_price('AAPL')
-
-            self.assertEqual(result, 151.50)
-
-    @patch('data_provider.globalConfig')
-    def test_get_current_price_no_data(self, mock_config):
-        """Test getting current price when no data is available."""
-        mock_config.get_alpaca_config.return_value = self.mock_config
-
-        with patch('data_provider.StockHistoricalDataClient') as mock_client_class:
-            mock_client = Mock()
-            mock_client.get_stock_snapshots.return_value = {}
-            mock_client_class.return_value = mock_client
-
-            data_provider = DataProvider()
-
-            result = data_provider.get_current_price('INVALID')
-
-            self.assertIsNone(result)
-
-    @patch('data_provider.globalConfig')
     def test_get_market_snapshot(self, mock_config):
         """Test getting current snapshot for symbols."""
         mock_config.get_alpaca_config.return_value = self.mock_config

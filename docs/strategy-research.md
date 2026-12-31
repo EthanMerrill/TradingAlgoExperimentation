@@ -57,6 +57,10 @@ Dev moves from RSI to ETF rotation because RSI took stock-market risk for less
 than the T-bill return. Momentum keeps its 25%. QA keeps the old mix, which
 makes it the control group. Nothing here justifies real money yet.
 
+A read-only dry run on 2026-12-30 with the dev account's real data built both
+plans without errors. Whole-share rounding left about 2% of the rotation budget
+uninvested at an equity of $6,883.
+
 ## Protocol
 
 - Textbook parameters; nothing optimized. Every variant counts as a trial.

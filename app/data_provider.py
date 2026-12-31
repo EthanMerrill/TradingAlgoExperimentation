@@ -945,52 +945,6 @@ class DataProvider:
         finally:
             time.sleep(self._rate_limit_delay)
 
-    def get_current_price(self, symbol: str) -> Optional[float]:
-        """
-        Get current price for a symbol - wrapper for compatibility with tests.
-
-        Args:
-            symbol: Stock symbol to get price for
-
-        Returns:
-            Current price or None if not available
-        """
-        try:
-            # For test compatibility, try the mocked method first
-            if hasattr(self.historical_client, 'get_stock_snapshots'):
-                request = StockSnapshotRequest(symbol_or_symbols=[symbol])
-                try:
-                    snapshots = getattr(
-                        self.historical_client, 'get_stock_snapshots')(request)
-                    if isinstance(snapshots, dict) and symbol in snapshots:
-                        snapshot_data = snapshots[symbol]
-                        if hasattr(snapshot_data, 'latest_trade') and hasattr(snapshot_data.latest_trade, 'price'):
-                            return snapshot_data.latest_trade.price
-                except (AttributeError, TypeError):
-                    pass  # Fall through to normal method
-
-            # Fallback to the normal snapshot method
-            snapshot = self.get_current_snapshot(symbol)
-            if snapshot:
-                # Check for latest trade price first
-                if 'latest_trade' in snapshot and hasattr(snapshot['latest_trade'], 'price'):
-                    return getattr(snapshot['latest_trade'], 'price', None)
-                # Then check for quote data
-                elif 'quote' in snapshot:
-                    quote = snapshot['quote']
-                    # Try to get the best price available
-                    if hasattr(quote, 'bid') and hasattr(quote, 'ask'):
-                        bid = getattr(quote, 'bid', 0)
-                        ask = getattr(quote, 'ask', 0)
-                        if bid and ask:
-                            return (bid + ask) / 2
-                    elif hasattr(quote, 'last_price'):
-                        return getattr(quote, 'last_price', None)
-            return None
-        except Exception as e:
-            logger.error("Error getting current price for %s: %s", symbol, e)
-            return None
-
     def get_open_orders(self, tag_orphans: bool = False) -> pd.DataFrame:
         """
         Get all currently open orders from Alpaca.
