@@ -379,6 +379,7 @@ class TestConcurrencyAndDryRun(unittest.IsolatedAsyncioTestCase):
                 raise _StopLoop()
         with patch('workers.BarLoopEngine', return_value=bar_engine), \
                 patch('time.sleep', fake_sleep), \
+                patch.object(workers.globalConfig, 'STRATEGIES_ENABLED', []), \
                 patch('workers.datetime') as dt:
             dt.now.return_value = now
             with self.assertRaises(_StopLoop):

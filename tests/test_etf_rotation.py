@@ -83,3 +83,13 @@ def test_incomplete_data_means_no_plan(closes, monkeypatch, damage):
 def test_every_signal_asset_has_a_distinct_traded_fund():
     assert set(mod.TREND_ASSETS) | set(mod.MOMENTUM_ASSETS) | {mod.CASH_ASSET} == set(mod.TRADED_FUND)
     assert len(set(mod.TRADED_FUND.values())) == len(mod.TRADED_FUND)
+
+
+def test_cycle_without_per_symbol_strategies_skips_backtests(monkeypatch):
+    import asyncio
+    import main
+    monkeypatch.setattr(main.globalConfig, "STRATEGIES_ENABLED", ["etf_rotation", "momentum_rank"])
+    monkeypatch.setattr(main.data_provider, "get_stock_universe",
+                        lambda: pytest.fail("the universe scan is not needed"))
+    algorithm = main.TradingAlgorithm.__new__(main.TradingAlgorithm)
+    assert asyncio.run(algorithm._get_backtest_results(force_backtest=True)) == []

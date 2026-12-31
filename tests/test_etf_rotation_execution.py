@@ -7,7 +7,7 @@ from strategies.base import LiveSignal, RebalancePlan
 from test_rebalance_execution import _env  # noqa: F401  pylint: disable=unused-import
 
 NAME = "etf_rotation"
-PRICES = {"SPYM": 86.0, "QQQM": 260.0, "SCHF": 26.0, "GLDM": 88.0, "BIL": 91.5, "SCHE": 33.0}
+PRICES = {"SPYM": 86.0, "QQQM": 260.0, "SCHF": 26.0, "GLDM": 88.0, "BIL": 91.5, "EEM": 33.0}
 
 
 def rotation(weights, held=()):
@@ -32,7 +32,7 @@ def test_two_months_on_a_small_account(env, monkeypatch):
         value = broker.book[symbol][0] * PRICES[symbol]
         assert value == pytest.approx(weight * 0.75 * equity, abs=PRICES[symbol])
 
-    second = {"SPYM": 0.35, "GLDM": 0.10, "SCHE": 0.30, "BIL": 0.25}
+    second = {"SPYM": 0.35, "GLDM": 0.10, "EEM": 0.30, "BIL": 0.25}
     held = list(broker.book)
     env.engine.execute_rebalance_plan(rotation(second, held))
     before = len(broker.orders)

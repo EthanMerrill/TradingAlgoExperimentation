@@ -254,8 +254,17 @@ class TradingAlgorithm:
             logger.error("Error in trading algorithm: %s", e)
             return {'status': 'error', 'error': str(e)}
 
+    @staticmethod
+    def _per_symbol_strategies() -> List[str]:
+        """Enabled strategies that trade on per-symbol backtests."""
+        names = globalConfig.STRATEGIES_ENABLED or ["rsi_mean_reversion"]
+        return [n for n in names if get_strategy(n).execution_style != "portfolio"]
+
     async def _get_backtest_results(self, force_backtest: bool, test_mode: bool = False, progress_cb=None) -> List:
         """Get backtest results, either from cache or by running new backtests."""
+        if not self._per_symbol_strategies():
+            logger.info("No enabled strategy uses per-symbol backtests — skipping them")
+            return []
 
         # Check for recent backtest results
         if not force_backtest:

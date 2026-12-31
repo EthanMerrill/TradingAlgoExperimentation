@@ -62,8 +62,11 @@
 		"backtest_results_days": 30
 	},
 	"strategies": {
-		"enabled": ["rsi_mean_reversion", "momentum_rank"],
-		"allocation": {"rsi_mean_reversion": 0.75, "momentum_rank": 0.25}
+		"enabled": ["etf_rotation", "momentum_rank"],
+		"allocation": {"etf_rotation": 0.75, "momentum_rank": 0.25}
+	},
+	"evaluation": {
+		"mode": "shadow"
 	},
 	"walk_forward": {
 		"enabled": true,
