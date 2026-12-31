@@ -479,8 +479,10 @@ class TestTradingEngine(unittest.TestCase):
         """Protective stop must be a plain stop (no limit) so gaps still fill."""
         self.engine.set_dry_run_mode(False)
         self.engine.trading_client = Mock()
-        with patch.object(self.engine, '_cancel_open_orders_for_symbol',
-                          return_value=[]), \
+        with patch.object(self.engine, '_get_current_price',
+                          return_value=100.0), \
+                patch.object(self.engine, '_cancel_open_orders_for_symbol',
+                             return_value=[]), \
                 patch.object(self.engine, '_wait_for_position_qty_available',
                              return_value=True), \
                 patch.object(self.engine, '_make_unique_client_order_id',

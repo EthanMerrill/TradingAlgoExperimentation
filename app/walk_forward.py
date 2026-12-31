@@ -9,7 +9,6 @@ estimate of strategy quality than pure in-sample grid search.
 import asyncio
 import functools
 import logging
-import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -19,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from config import globalConfig  # type: ignore
-from strategies.base import Strategy
+from strategies.base import BacktestResult, Strategy
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +73,8 @@ class WalkForwardResult:
     oos_win_rate: float = 0.0
     oos_num_trades: int = 0
     oos_calmar_ratio: float = 0.0
+    # Median placebo p-value; None for strategies without a placebo test.
+    oos_placebo_p: Optional[float] = None
 
     # Best parameters from most recent profitable OOS window (or IS fallback)
     best_rsi_period: Optional[int] = None
@@ -102,15 +103,12 @@ class WalkForwardResult:
         """Number of windows with profitable OOS performance."""
         return sum(1 for w in self.windows if w.oos_profitable)
 
-    def to_backtest_result(self):
+    def to_backtest_result(self) -> BacktestResult:
         """Convert walk-forward result to BacktestResult for downstream consumers.
 
         Maps aggregate OOS metrics into the BacktestResult schema so that
         trading_engine.py and positions.py need no changes.
         """
-        # Lazy import to avoid circular dependency at module level.
-        from strategies.base import BacktestResult  # pylint: disable=import-outside-toplevel
-
         return BacktestResult(
             symbol=self.symbol,
             total_return=self.oos_total_return,
@@ -524,7 +522,7 @@ class WalkForwardValidator:
         if not params:
             params = {"direction": direction}
 
-        strategy = getattr(self.optimizer, "strategy", None)
+        strategy: Any = getattr(self.optimizer, "strategy", None)
         real_strategy = isinstance(strategy, Strategy)
         if not real_strategy:
             # Legacy/mock optimizer without a strategy — reconstruct the RSI
@@ -563,8 +561,13 @@ class WalkForwardValidator:
             )
             return None
 
+        # Without this, positions opened during the warm-up bars (which lie in
+        # the in-sample period) would be counted as out-of-sample trades.
+        if getattr(strategy, "supports_trade_start", False) is True:
+            params["trade_start"] = oos_start
         result = strategy.backtest(
             oos_data, symbol, globalConfig.BACKTEST_INIT_CASH, **params)
+        params.pop("trade_start", None)
 
         # Falsification test on the untouched OOS slice: does the detection beat
         # randomly selecting the same number of sessions? Optional hook — only
@@ -591,7 +594,8 @@ class WalkForwardValidator:
         """Aggregate per-window OOS metrics into a single WalkForwardResult.
 
         Selects best parameters from the most recent profitable OOS window.
-        Falls back to most recent IS-optimized window if no OOS-profitable windows.
+        Without any validated window the parameters come from the most recent
+        in-sample window, the metrics stay zero and ``profitable`` is False.
         Computes aggregate OOS metrics across all validated windows.
         """
         result = WalkForwardResult(
@@ -649,14 +653,9 @@ class WalkForwardValidator:
                 result.best_rsi_lower = chosen.best_lower
                 result.best_rsi_upper = chosen.best_upper
                 result.best_params = dict(chosen.best_params or {})
-                result.oos_total_return = chosen.is_total_return
-                result.oos_sharpe_ratio = chosen.is_sharpe_ratio
-                result.oos_num_trades = chosen.is_num_trades
-                result.alpha = chosen.is_total_return
-                result.profitable = chosen.is_total_return > 0
-            else:
-                # No successful windows at all
-                result.profitable = False
+            # Nothing was validated out of sample, so no in-sample figure may
+            # stand in for it: the symbol must not pass the entry filters.
+            result.profitable = False
 
         # Parameter stability: fraction of IS-optimized windows that settled on
         # the same parameters. Keyed on the full params dict so it is meaningful
@@ -664,7 +663,7 @@ class WalkForwardValidator:
         # params dict is empty).
         optimized = [w for w in wf_windows if w.is_optimized]
         if optimized:
-            keys = []
+            keys: List[Tuple[Any, ...]] = []
             for w in optimized:
                 params_key = dict(w.best_params or {})
                 if params_key:

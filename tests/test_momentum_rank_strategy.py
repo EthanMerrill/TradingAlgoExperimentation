@@ -12,6 +12,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'app'))
 
+from helpers import pin_timezone  # noqa: E402
 from strategies.base import LiveSignal, RebalancePlan, StrategyContext  # noqa: E402
 from strategies.momentum_rank import MomentumRankStrategy  # noqa: E402
 from trading_engine import TradingEngine, TradingOpportunity  # noqa: E402
@@ -248,47 +249,49 @@ class TestPortfolioExemptions(_EngineBase):
 
 class TestWorkerRebalance(unittest.TestCase):
     def setUp(self):
-        import main  # pylint: disable=import-outside-toplevel
-        self.main = main
+        import workers  # pylint: disable=import-outside-toplevel
+        self.workers = workers
         self.strategy = Mock()
         self.cls = Mock(execution_style="portfolio")
         self.cls.create.return_value = self.strategy
         self.algo = Mock()
         self.algo.trading_engine.execute_rebalance_plan.return_value = {"errors": []}
         self.already_filled = Mock(return_value=False)
-        for target, val in (("main.get_strategy", Mock(return_value=self.cls)),
-                            ("main.globalConfig", SimpleNamespace(
+        for target, val in (("workers.get_strategy", Mock(return_value=self.cls)),
+                            ("workers.globalConfig", SimpleNamespace(
                                 STRATEGIES_ENABLED=["momentum_rank"])),
-                            ("main._rebalance_already_filled_today",
+                            ("workers.rebalance_already_filled_today",
                              self.already_filled)):
             p = patch(target, val)
             p.start()
             self.addCleanup(p.stop)
+        # The worker passes naive local times; the container runs in Eastern.
+        pin_timezone(self, "America/New_York")
         self.now = datetime(2026, 11, 16, 9, 31)
 
     def test_retries_until_plan_then_runs_once(self):
         done = {}
         self.strategy.is_rebalance_due.return_value = True
         self.strategy.rebalance_plan.return_value = None
-        self.main._run_portfolio_rebalances(self.algo, self.now, done)
+        self.workers.run_portfolio_rebalances(self.algo, self.now, done)
         self.assertNotIn("momentum_rank", done)
         self.strategy.rebalance_plan.return_value = "plan"
-        self.main._run_portfolio_rebalances(self.algo, self.now, done)
-        self.main._run_portfolio_rebalances(self.algo, self.now, done)
+        self.workers.run_portfolio_rebalances(self.algo, self.now, done)
+        self.workers.run_portfolio_rebalances(self.algo, self.now, done)
         self.algo.trading_engine.execute_rebalance_plan.assert_called_once_with("plan")
         self.assertEqual(done.get("momentum_rank"), "2026-11-16")
 
     def test_not_due_marks_done_without_trading(self):
         done = {}
         self.strategy.is_rebalance_due.return_value = False
-        self.main._run_portfolio_rebalances(self.algo, self.now, done)
+        self.workers.run_portfolio_rebalances(self.algo, self.now, done)
         self.algo.trading_engine.execute_rebalance_plan.assert_not_called()
         self.assertIn("momentum_rank", done)
 
     def test_gives_up_after_deadline(self):
         done = {}
         self.strategy.is_rebalance_due.return_value = True
-        self.main._run_portfolio_rebalances(self.algo, datetime(2026, 11, 16, 12, 5), done)
+        self.workers.run_portfolio_rebalances(self.algo, datetime(2026, 11, 16, 12, 5), done)
         self.strategy.rebalance_plan.assert_not_called()
         self.assertIn("momentum_rank", done)
 
@@ -298,7 +301,7 @@ class TestWorkerRebalance(unittest.TestCase):
         self.strategy.rebalance_plan.return_value = "plan"
         self.algo.trading_engine.execute_rebalance_plan.return_value = {
             "errors": ["OLD: exit failed (rank_exit_30)"]}
-        self.main._run_portfolio_rebalances(self.algo, self.now, done)
+        self.workers.run_portfolio_rebalances(self.algo, self.now, done)
         self.assertNotIn("momentum_rank", done)
 
     def test_entry_failure_retried_until_buys_succeed(self):
@@ -309,11 +312,11 @@ class TestWorkerRebalance(unittest.TestCase):
         self.strategy.rebalance_plan.return_value = "plan"
         self.algo.trading_engine.execute_rebalance_plan.return_value = {
             "errors": ["RPRX: entry failed (Entry order unfilled)"]}
-        self.main._run_portfolio_rebalances(self.algo, self.now, done)
+        self.workers.run_portfolio_rebalances(self.algo, self.now, done)
         self.assertNotIn("momentum_rank", done)
         self.algo.trading_engine.execute_rebalance_plan.return_value = {
             "errors": []}
-        self.main._run_portfolio_rebalances(self.algo, self.now, done)
+        self.workers.run_portfolio_rebalances(self.algo, self.now, done)
         self.assertEqual(done.get("momentum_rank"), "2026-11-16")
         self.assertEqual(
             self.algo.trading_engine.execute_rebalance_plan.call_count, 2)
@@ -327,23 +330,23 @@ class TestWorkerRebalance(unittest.TestCase):
         self.strategy.is_rebalance_due.return_value = True
         self.strategy.rebalance_plan.return_value = "plan"
         self.already_filled.return_value = True
-        self.main._run_portfolio_rebalances(self.algo, self.now, done)
+        self.workers.run_portfolio_rebalances(self.algo, self.now, done)
         self.algo.trading_engine.execute_rebalance_plan.assert_not_called()
         self.assertEqual(done.get("momentum_rank"), "2026-11-16")
 
 
 class TestRebalanceFilledToday(unittest.TestCase):
     def setUp(self):
-        import main  # pylint: disable=import-outside-toplevel
-        self.main = main
+        import workers  # pylint: disable=import-outside-toplevel
+        self.workers = workers
         self.now_et = datetime(2026, 12, 21, 11, 0,
                                tzinfo=timezone(timedelta(hours=-5)))
 
     def _run(self, coids, name="momentum_rank"):
-        with patch.object(self.main.data_provider,
+        with patch.object(self.workers.data_provider,
                           "get_filled_client_order_ids_since",
                           return_value=coids) as getter:
-            result = self.main._rebalance_already_filled_today(name, self.now_et)
+            result = self.workers.rebalance_already_filled_today(name, self.now_et)
         return result, getter
 
     def test_tagged_fill_today_counts(self):

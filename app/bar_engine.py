@@ -215,7 +215,8 @@ class BarLoopEngine:
             Summary dict with positions_exited / errors.
         """
         summary: Dict[str, Any] = {
-            'positions_exited': 0, 'failed': 0, 'errors': []}
+            'positions_exited': 0, 'failed': 0, 'errors': [],
+            'failed_symbols': []}
         positions = list(self.positions_manager.positions or [])
         for pos in positions:
             if getattr(pos, "closed", False) or not getattr(pos, "intraday", False):
@@ -238,6 +239,7 @@ class BarLoopEngine:
                 summary['positions_exited'] += 1
             else:
                 summary['failed'] += 1
+                summary['failed_symbols'].append(pos.symbol)
                 logger.error(
                     "🕓 Failed to close intraday position %s", pos.symbol)
 

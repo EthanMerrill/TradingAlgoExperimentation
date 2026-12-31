@@ -27,6 +27,7 @@ class RSIStrategy(Strategy):
 
     # Registry key + interface metadata.
     name = "rsi_mean_reversion"
+    supports_trade_start = True
     execution_style = "session"
     bar_size = None
 
@@ -157,7 +158,7 @@ class RSIStrategy(Strategy):
 
     def backtest(self, data: pd.DataFrame, symbol: str, initial_cash: float = 10000,
                  prepared: Any = None, close_open_at_end: bool = False,
-                 **params: Any) -> BacktestResult:
+                 trade_start: Any = None, **params: Any) -> BacktestResult:
         """Run a vectorized RSI backtest.
 
         Backward-compatible with the legacy 3-arg call. When ``params`` are
@@ -166,6 +167,8 @@ class RSIStrategy(Strategy):
         (see :meth:`prepare`), used to avoid recomputing RSI per grid combo.
         ``close_open_at_end`` (opt-in, default False) force-closes a position
         still open on the final bar at that bar's close (see ``_simulate_trades``).
+        ``trade_start``: earlier bars only warm up the indicator; no trade is
+        entered and no return counted before it.
         """
         if params:
             merged = {
@@ -181,17 +184,17 @@ class RSIStrategy(Strategy):
                 max_hold_days=merged["max_hold_days"], direction=merged["direction"],
             )
             return strat.backtest(data, symbol, initial_cash, prepared=prepared,
-                                  close_open_at_end=close_open_at_end)
+                                  close_open_at_end=close_open_at_end, trade_start=trade_start)
         if prepared is not None:
             rsi = prepared.get(self.rsi_period)
             if rsi is not None and len(rsi) == len(data):
                 return self.backtest_with_rsi(data, symbol, rsi, initial_cash,
-                                              close_open_at_end=close_open_at_end)
+                                              close_open_at_end=close_open_at_end, trade_start=trade_start)
         return self._backtest_impl(data, symbol, initial_cash,
-                                   close_open_at_end=close_open_at_end)
+                                   close_open_at_end=close_open_at_end, trade_start=trade_start)
 
     def _backtest_impl(self, data: pd.DataFrame, symbol: str, initial_cash: float = 10000,
-                       close_open_at_end: bool = False) -> BacktestResult:
+                       close_open_at_end: bool = False, trade_start: Any = None) -> BacktestResult:
         """Core backtest entry point (legacy behavior, no params/prepared)."""
         try:
             if len(data) < self.rsi_period + 10:
@@ -217,14 +220,14 @@ class RSIStrategy(Strategy):
                 data, self.rsi_period, price_col)
 
             return self._run_backtest_core(data, symbol, rsi, initial_cash,
-                                           close_open_at_end=close_open_at_end)
+                                           close_open_at_end=close_open_at_end, trade_start=trade_start)
 
         except Exception as e:
             logger.error("Error in backtest: %s", e)
             return self._create_null_result("ERROR")
 
     def backtest_with_rsi(self, data: pd.DataFrame, symbol: str, rsi: pd.Series, initial_cash: float = 10000,
-                          close_open_at_end: bool = False) -> BacktestResult:
+                          close_open_at_end: bool = False, trade_start: Any = None) -> BacktestResult:
         """
         Run backtest using a precomputed RSI series (avoids redundant recalculation).
 
@@ -242,7 +245,7 @@ class RSIStrategy(Strategy):
             if len(data) < self.rsi_period + 10:
                 return self._create_null_result(symbol)
             return self._run_backtest_core(data, symbol, rsi, initial_cash,
-                                           close_open_at_end=close_open_at_end)
+                                           close_open_at_end=close_open_at_end, trade_start=trade_start)
         except Exception as e:
             logger.error("Error in backtest_with_rsi: %s", e)
             return self._create_null_result("ERROR")
@@ -560,7 +563,7 @@ class RSIStrategy(Strategy):
         return best_result
 
     def _run_backtest_core(self, data: pd.DataFrame, symbol: str, rsi: pd.Series, initial_cash: float,
-                           close_open_at_end: bool = False) -> BacktestResult:
+                           close_open_at_end: bool = False, trade_start: Any = None) -> BacktestResult:
         """Core backtest logic shared by backtest() and backtest_with_rsi().
 
         One pass (``_simulate_trades``) produces the trade list and the equity
@@ -568,14 +571,18 @@ class RSIStrategy(Strategy):
         """
         current_rsi = rsi.iloc[-1] if not rsi.empty else None
 
+        first_bar = self._first_trade_bar(data.index, trade_start)
         trades, portfolio_values = self._simulate_trades(
-            data, rsi, initial_cash, close_open_at_end=close_open_at_end)
+            data, rsi, initial_cash, close_open_at_end=close_open_at_end, first_bar=first_bar)
+        first_bar = min(first_bar, len(data) - 1)
         portfolio = pd.Series(portfolio_values, index=data.index)
+        # One bar earlier, so that a loss on the first traded day is counted.
+        portfolio = portfolio.iloc[max(first_bar - 1, 0):]
         daily_returns = portfolio.pct_change().fillna(0)
 
         price_col = self._get_price_column(data)
         buy_and_hold_return = (
-            data[price_col].iloc[-1] / data[price_col].iloc[0]) - 1
+            data[price_col].iloc[-1] / data[price_col].iloc[first_bar]) - 1
 
         total_return = portfolio_values[-1] / initial_cash - 1
         alpha = total_return - buy_and_hold_return
@@ -611,6 +618,21 @@ class RSIStrategy(Strategy):
         )
 
     @staticmethod
+    def _first_trade_bar(index: pd.Index, trade_start: Any) -> int:
+        """Position of the first bar on or after ``trade_start`` (0 = no limit).
+
+        ``len(index)`` when every bar is earlier, so that nothing is traded.
+        """
+        if trade_start is None or not isinstance(index, pd.DatetimeIndex) or index.empty:
+            return 0
+        start = pd.Timestamp(trade_start)
+        if index.tz is not None:
+            start = start.tz_localize(index.tz) if start.tz is None else start.tz_convert(index.tz)
+        elif start.tz is not None:
+            start = start.tz_localize(None)
+        return int(index.searchsorted(start))
+
+    @staticmethod
     def _ohlc_arrays(data: pd.DataFrame, price_col: str):
         """(open, high, low, close) as float lists; missing columns fall back to close."""
         close = data[price_col].values.astype(np.float64)
@@ -625,7 +647,8 @@ class RSIStrategy(Strategy):
 
     def _simulate_trades(self, data: pd.DataFrame, rsi: pd.Series,
                          initial_cash: float,
-                         close_open_at_end: bool = False) -> Tuple[List[Dict], np.ndarray]:
+                         close_open_at_end: bool = False,
+                         first_bar: int = 0) -> Tuple[List[Dict], np.ndarray]:
         """Single O(n) pass producing the trade list and the equity curve.
 
         Execution model (mirrors live trading):
@@ -789,7 +812,7 @@ class RSIStrategy(Strategy):
             else:
                 equity[j] = cash
 
-            if not pos and pend_exit is None and buy[j] and j + 1 < n:
+            if not pos and pend_exit is None and buy[j] and first_bar <= j + 1 < n:
                 pend_entry = j + 1
 
         if close_open_at_end and pos and n:

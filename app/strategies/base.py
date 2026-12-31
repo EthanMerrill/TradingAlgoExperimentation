@@ -94,6 +94,9 @@ class RebalancePlan:
     slots: int = 5
     min_cash_pct: float = 0.10
     notes: Dict[str, Any] = field(default_factory=dict)
+    # Optional symbol -> fraction of the strategy budget. Existing holdings
+    # are resized toward it when they drift outside the no-trade band.
+    targets: Optional[Dict[str, float]] = None
 
 
 class Strategy(ABC):
@@ -120,6 +123,10 @@ class Strategy(ABC):
     # default (``Adjustment.ALL``). Intraday strategies should use
     # ``Adjustment.SPLIT`` so dividend gap-fills don't corrupt bar signals.
     data_adjustment: Any = None
+    # True when :meth:`backtest` accepts ``trade_start``: bars before it only
+    # warm up indicators. Walk-forward needs it to keep warm-up trades out of
+    # out-of-sample results.
+    supports_trade_start: bool = False
 
     @classmethod
     def create(cls) -> "Strategy":

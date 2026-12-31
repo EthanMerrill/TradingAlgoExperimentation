@@ -15,6 +15,8 @@ Local storage holds only what the broker cannot know:
   when the engine closes a position, or when reconcile finds metadata for a
   symbol the broker no longer holds (exit price resolved from order history; an
   estimate is a last resort and is flagged ``exit_price_estimated``).
+  A partial sale (rebalance trim) is one extra row for the shares sold; the
+  position stays open and its remaining size comes from the broker as always.
 * ``position_snapshots`` -- a per-session snapshot of broker state + metadata
   for the dashboard/history.  Never read to decide what is open.
 
@@ -29,7 +31,7 @@ from typing import Dict, List, Optional, Tuple
 import pandas as pd
 
 from config import globalConfig  # type: ignore
-from order import strategy_from_client_order_id
+from order import is_trim_order_id, strategy_from_client_order_id
 
 # Entries placed before client_order_ids carried a strategy code, whose
 # metadata was never saved (dev's DB was unreachable 2026-12-10..21).  Keyed
@@ -42,7 +44,7 @@ _LEGACY_ENTRY_ATTRIBUTION = {
     "ea4156b9-84a2-45f9-b0f7-117d74dc0acd": "momentum_rank",  # KIM
     "43cfd7e9-58f7-45e5-b557-7c88af0635eb": "momentum_rank",  # STM
 }
-from storage.backend import closed_trade_key
+from storage.backend import closed_trade_key, trim_entry_id
 from utils import parse_dt
 
 logger = logging.getLogger(__name__)
@@ -183,6 +185,8 @@ class PositionsManager:
         # a restart the metadata still exists, so reconcile either archives it
         # from order history or keeps it attached to a still-open position.)
         self._closing: Dict[str, dict] = {}
+        # Partial-sale rows the store refused; retried on every reconcile.
+        self._unsaved_trims: List[dict] = []
         # Symbols already looked up this process (attribution recovery /
         # exit repair), so a miss is not re-queried on every reconcile.
         self._attribution_tried: set = set()
@@ -518,6 +522,7 @@ class PositionsManager:
                 if _num(r.get("qty"), 0.0) != 0}
         self._cancel_orphan_orders(set(live))
 
+        self._flush_unsaved_trims()
         held_out = self._settle_closing(live)
         stored = self._load_metadata()
         prior_open = {p.symbol: p for p in self.positions if not p.closed}
@@ -714,6 +719,14 @@ class PositionsManager:
             return ts.to_pydatetime()
         return None
 
+    @staticmethod
+    def _without_trims(orders_df: pd.DataFrame) -> pd.DataFrame:
+        """Order history without partial sales, which never close a position."""
+        if 'client_order_id' not in orders_df.columns:
+            return orders_df
+        return orders_df[~orders_df['client_order_id'].map(is_trim_order_id)
+                         .astype(bool)]
+
     def _select_close_order(self, orders_df: pd.DataFrame,
                             close_order_side: str, entry_order_side: str,
                             entry_client_order_id: Optional[str]):
@@ -773,6 +786,7 @@ class PositionsManager:
         if (not isinstance(orders_df, pd.DataFrame) or orders_df.empty
                 or 'side' not in orders_df.columns):
             return None, True  # no usable history: cannot say "never opened"
+        orders_df = self._without_trims(orders_df)
         entry_side = "sell" if side == "short" else "buy"
         close_side = "buy" if side == "short" else "sell"
         close = self._select_close_order(
@@ -993,6 +1007,7 @@ class PositionsManager:
         used = {_text(t.get("exit_order_id")) for t in trades
                 if not t.get("exit_price_estimated")} - {None}
         repaired = 0
+        orders = self._without_trims(orders)
         for side in ("long", "short"):
             seq = sorted(
                 (t for t in trades
@@ -1018,8 +1033,12 @@ class PositionsManager:
                     if filled_at is None:
                         continue          # entry never filled: leave it
                     lower = self._order_time({'filled_at': filled_at}) or lower
-                upper = (self._naive_utc(seq[i + 1].get("entry_date"))
-                         if i + 1 < len(seq) else None)
+                # Next round trip; rows for partial sales share this entry.
+                entered = self._naive_utc(trade.get("entry_date"))
+                upper = next(
+                    (when for later in seq[i + 1:]
+                     if (when := self._naive_utc(later.get("entry_date")))
+                     != entered), None)
                 match = next(
                     ((t, r) for t, r in timed
                      if t is not None and t >= lower
@@ -1113,6 +1132,45 @@ class PositionsManager:
         logger.info("Closed %s position for %s: exit=%.2f, realized_return=%s",
                     pos.side, symbol, price, pos.realized_return)
         self.invalidate_reconciliation_cache()
+
+    def record_partial_close(self, position: Position, quantity: float,
+                             exit_price: float, order_id: Optional[str],
+                             reason: str) -> None:
+        """Record a confirmed partial sale (or cover) of an open position.
+
+        Writes one closed_trades row for the shares sold, valued against the
+        average entry price. The position itself is left alone: its remaining
+        quantity is read from the broker on the next reconcile, so a late or
+        repeated call can never shrink it twice. The row's dedup key carries
+        the exit order id, which keeps it apart from the final close.
+        """
+        self._unsaved_trims.append({
+            **self._trade_row(position), "quantity": abs(quantity),
+            "exit_price": exit_price, "exit_date": _utc_now(),
+            "realized_return": _realized_return(
+                position.side, position.entry_price, exit_price),
+            "exit_reason": reason, "exit_price_estimated": False,
+            "entry_client_order_id": trim_entry_id(
+                position.client_order_id or position.symbol, order_id),
+            "exit_order_id": order_id,
+        })
+        self._flush_unsaved_trims()
+        self.invalidate_reconciliation_cache()
+
+    def _flush_unsaved_trims(self) -> None:
+        """Write partial-sale rows; those that fail stay for the next try."""
+        failed = []
+        for trade in self._unsaved_trims:
+            try:
+                saved = bool(self.storage_backend.save_closed_trade(trade))
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                logger.error("Error saving partial sale: %s", exc)
+                saved = False
+            if not saved:
+                logger.error("Partial sale of %s NOT persisted — will retry",
+                             trade["symbol"])
+                failed.append(trade)
+        self._unsaved_trims = failed
 
     # ------------------------------------------------------------------
     # Opening

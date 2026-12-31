@@ -1,6 +1,5 @@
 {
 	"trading": {
-		"paper_trade": true,
 		"max_positions": 10,
 		"max_new_positions": 2,
 		"entry_fill_wait_seconds": 30,
@@ -16,6 +15,8 @@
 		"max_short_long_ratio": 0.3,
 		"max_daily_loss_pct": 0.03,
 		"max_drawdown_halt_pct": 0.15,
+		"drawdown_baseline_date": "2026-12-30",
+		"drawdown_self_recovery": true,
 		"halted": false,
 		"intraday_exit_time": "15:55",
 		"intraday_exit_lead_minutes": 5
@@ -62,8 +63,11 @@
 		"backtest_results_days": 30
 	},
 	"strategies": {
-		"enabled": ["rsi_mean_reversion", "momentum_rank"],
-		"allocation": {"rsi_mean_reversion": 0.75, "momentum_rank": 0.25}
+		"enabled": ["etf_rotation", "momentum_rank"],
+		"allocation": {"etf_rotation": 0.75, "momentum_rank": 0.25}
+	},
+	"evaluation": {
+		"mode": "shadow"
 	},
 	"walk_forward": {
 		"enabled": true,

@@ -1,9 +1,6 @@
 """Backtest execution realism: next-open fills, intraday stops, costs."""
-import os
 import unittest
 from unittest.mock import patch
-
-os.environ.setdefault("ENVIRONMENT", "dev")
 
 import numpy as np
 import pandas as pd

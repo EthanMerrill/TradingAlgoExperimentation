@@ -3,7 +3,7 @@
 import os
 import sys
 import unittest
-from datetime import date, datetime, time as dtime
+from datetime import date, datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -11,10 +11,9 @@ import pytz
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'app'))
 
-from utils import datetime_ as dt_mod  # noqa: E402
 from utils.calendar import is_regular_trading_hours, is_session_ended  # noqa: E402
 from utils.datetime_ import (  # noqa: E402
-    is_trading_day, nyse_holidays, reset_calendar_cache, set_calendar_client)
+    is_trading_day, nyse_holidays, set_calendar_client)
 
 ET = pytz.timezone("US/Eastern")
 

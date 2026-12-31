@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "strategies": {
+    "rsi_mean_reversion": {
+      "win_rate": 0.541,
+      "mean_return": 0.001,
+      "std_return": 0.05,
+      "max_drawdown": 0.203,
+      "source": "Walk-forward portfolio backtest, 1,867 trades, 2022-06 to 2026-12, 250 stocks chosen as of 2021-12-31, 5 bps per side"
+    },
+    "momentum_rank": {
+      "win_rate": 0.572,
+      "mean_return": 0.0828,
+      "std_return": 0.336,
+      "max_drawdown": 0.453,
+      "source": "strategy_lab live_sharpe_top5_W, 2017-02 to 2026-12, point-in-time S&P 500, 5 bps per side"
+    }
+  }
+}

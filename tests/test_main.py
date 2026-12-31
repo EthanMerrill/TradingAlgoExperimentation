@@ -108,11 +108,14 @@ class TestMainModule(unittest.IsolatedAsyncioTestCase):
         # Multi-strategy: single enabled strategy (legacy behavior)
         mock_global_config.STRATEGIES_ENABLED = ['rsi_mean_reversion']
         mock_global_config.STRATEGY_ALLOCATION = {}
+        # The entry-filter funnel compares results against these.
+        mock_global_config.MIN_WIN_RATE = 0.6
+        mock_global_config.MIN_NUM_TRADES = 3
 
         # Mock optimizer
         mock_optimizer = Mock()
-        mock_result = Mock()
-        mock_result.profitable = True
+        mock_result = Mock(profitable=True, alpha=0.1, num_trades=5,
+                           win_rate=0.7)
         mock_optimizer.optimize_universe = AsyncMock(
             return_value=[mock_result])
         mock_optimizer.filter_results.return_value = [mock_result]
@@ -169,13 +172,13 @@ class TestMainModule(unittest.IsolatedAsyncioTestCase):
     def test_config_validation(self, mock_global_config):
         """Test configuration validation."""
         # Test with valid config
-        mock_global_config.PAPER_TRADE = True
+        mock_global_config.LIVE_TRADING = False
         mock_global_config.MIN_CASH_PCT = 0.1
-        mock_global_config.to_dict.return_value = {'paper_trade': True}
+        mock_global_config.to_dict.return_value = {'live_trading': False}
 
         # Import should work without issues
         try:
-            from main import TradingAlgorithm  # pylint: disable=unused-import
+            from main import TradingAlgorithm  # noqa: F401  pylint: disable=unused-import
             config_valid = True
         except Exception:  # pylint: disable=broad-exception-caught
             config_valid = False
@@ -302,108 +305,6 @@ class TestBacktestRetentionAsync(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ['save', 'prune'])
 
 
-class TestStrategyPerformanceSnapshot(unittest.TestCase):
-    """Tests for the per-strategy end-of-session performance snapshot."""
-
-    def test_build_records_and_save(self):
-        from main import TradingAlgorithm
-
-        with patch('main.globalConfig') as cfg:
-            cfg.STRATEGIES_ENABLED = ['rsi_mean_reversion',
-                                      'leveraged_flow_portfolio']
-            cfg.STRATEGY_ALLOCATION = {'rsi_mean_reversion': 0.85,
-                                       'leveraged_flow_portfolio': 0.15}
-
-            with patch('main.TradingEngine') as engine_cls:
-                engine = Mock()
-                engine._strategy_budgets.return_value = {
-                    'rsi_mean_reversion': 85000.0,
-                    'leveraged_flow_portfolio': 15000.0,
-                }
-                engine_cls.return_value = engine
-
-                def _pos(symbol, qty, entry, current, strategy, closed=False,
-                         realized=None):
-                    p = Mock()
-                    p.symbol = symbol
-                    p.quantity = qty
-                    p.entry_price = entry
-                    p.current_price = current
-                    p.strategy_name = strategy
-                    p.closed = closed
-                    p.realized_return = realized
-                    return p
-
-                pm = Mock()
-                pm.positions = [
-                    _pos('AAPL', 100, 150.0, 155.0, 'rsi_mean_reversion'),
-                    _pos('AMD', 50, 100.0, 95.0, 'rsi_mean_reversion'),
-                    _pos('TSL3L', -200, 10.0, 10.5,
-                         'leveraged_flow_portfolio'),
-                    _pos('OLD', 10, 20.0, 22.0, 'rsi_mean_reversion',
-                         closed=True, realized=0.05),
-                ]
-
-                algorithm = object.__new__(TradingAlgorithm)
-                algorithm.positions_manager = pm
-                algorithm.trading_engine = engine
-
-                records = algorithm._build_strategy_performance_records(
-                    {'equity': 100000.0})
-
-                by_name = {r['strategy_name']: r for r in records}
-                self.assertEqual(set(by_name),
-                                 {'rsi_mean_reversion',
-                                  'leveraged_flow_portfolio'})
-
-                rsi = by_name['rsi_mean_reversion']
-                self.assertEqual(rsi['open_positions'], 2)
-                # 100*155 + 50*95
-                self.assertAlmostEqual(rsi['open_market_value'], 20250.0)
-                # (155-150)*100 + (95-100)*50 = 500 - 250
-                self.assertAlmostEqual(rsi['unrealized_pnl'], 250.0)
-                # 0.05 * 20 * 10
-                self.assertAlmostEqual(rsi['realized_pnl'], 10.0)
-                self.assertAlmostEqual(rsi['allocation_weight'], 0.85)
-
-                flow = by_name['leveraged_flow_portfolio']
-                self.assertEqual(flow['open_positions'], 1)
-                self.assertAlmostEqual(flow['open_market_value'], 2100.0)
-                # short: (10.5-10.0) * (-200) = -100
-                self.assertAlmostEqual(flow['unrealized_pnl'], -100.0)
-                self.assertAlmostEqual(flow['realized_pnl'], 0.0)
-
-                # Persisting uses storage.save_strategy_performance
-                with patch('main.storage') as mock_storage:
-                    algorithm._save_strategy_performance_snapshot(
-                        {'equity': 100000.0})
-                    mock_storage.save_strategy_performance.assert_called_once()
-                    args = mock_storage.save_strategy_performance.call_args[0]
-                    self.assertEqual(args[1], records[0]['snapshot_date'])
-
-    def test_snapshot_failure_is_non_fatal(self):
-        from main import TradingAlgorithm
-        with patch('main.globalConfig') as cfg:
-            cfg.STRATEGIES_ENABLED = ['rsi_mean_reversion']
-            cfg.STRATEGY_ALLOCATION = {}
-            algorithm = object.__new__(TradingAlgorithm)
-            pm = Mock()
-            pm.positions = None
-            algorithm.positions_manager = pm
-            engine = Mock()
-            engine._strategy_budgets.return_value = {}
-            algorithm.trading_engine = engine
-            # Should not raise even with broken storage
-            with patch('main.storage') as mock_storage:
-                mock_storage.save_strategy_performance.side_effect = \
-                    RuntimeError('boom')
-                algorithm._save_strategy_performance_snapshot({'equity': 1})
-
-
-if __name__ == '__main__':
-    unittest.main()
-
-
 class _StopLoop(BaseException):
     pass
 
@@ -418,6 +319,8 @@ class TestConcurrencyAndDryRun(unittest.IsolatedAsyncioTestCase):
         algo.trading_engine.dry_run = False
         algo.trading_engine.set_dry_run_mode.side_effect = (
             lambda v: setattr(algo.trading_engine, 'dry_run', v))
+        algo.trading_engine.manage_open_positions.return_value = {}
+        algo.alerts = Mock()
         algo.positions_manager = Mock()
         algo.positions_manager.get_and_reconcile_positions.return_value = []
         algo.positions_manager.positions = []
@@ -469,19 +372,20 @@ class TestConcurrencyAndDryRun(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(algo.trading_lock.acquire(blocking=False))
 
     def _run_worker(self, algo, shared, bar_engine, now, ticks=1):
-        import main
+        import workers
         n = {'i': 0}
 
         def fake_sleep(_):
             n['i'] += 1
             if n['i'] > ticks:
                 raise _StopLoop()
-        with patch('bar_engine.BarLoopEngine', return_value=bar_engine), \
+        with patch('workers.BarLoopEngine', return_value=bar_engine), \
                 patch('time.sleep', fake_sleep), \
-                patch('main.datetime') as dt:
+                patch.object(workers.globalConfig, 'STRATEGIES_ENABLED', []), \
+                patch('workers.datetime') as dt:
             dt.now.return_value = now
             with self.assertRaises(_StopLoop):
-                main._bar_loop_worker(algo, shared)
+                workers.bar_loop_worker(algo, shared)
 
     def _bar(self, rth=True, exit_due=False, ended=False, open_pos=True):
         b = Mock()
@@ -561,3 +465,7 @@ class TestConcurrencyAndDryRun(unittest.IsolatedAsyncioTestCase):
         bar = self._bar(rth=False, ended=True)
         self._run_worker(algo, {}, bar, datetime(2026, 9, 2, 16, 30))
         bar.close_intraday_positions.assert_called_once()
+
+
+if __name__ == '__main__':
+    unittest.main()

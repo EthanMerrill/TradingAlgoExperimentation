@@ -1,6 +1,5 @@
 {
 	"trading": {
-		"paper_trade": true,
 		"max_positions": 10,
 		"max_new_positions": 2,
 		"entry_fill_wait_seconds": 30,

@@ -1,0 +1,18 @@
+[flake8]
+max-line-length = 120
+# One-off research scripts are not part of the running app.
+exclude = .git,__pycache__,.venv,venv,node_modules,app/research
+extend-ignore = W503
+# Findings that predate the CI gate. Remove an entry once its file is clean;
+# never add one for new code.
+per-file-ignores =
+    app/indicators.py: E501,W291
+    app/portfolio_backtest.py: F401
+    app/positions.py: E402
+    app/storage/backend.py: F821
+    app/storage/postgres.py: E712,F401
+    app/strategies/momentum_rank.py: F401
+    app/strategies/registry.py: E501
+    app/strategies/rsi.py: E501,E741
+    app/trading_engine.py: E501
+    app/zscore.py: E501

@@ -83,6 +83,25 @@ class TestRiskGuard(unittest.TestCase):
             {'equity': 95000.0, 'last_equity': 95000.0}, meta
         ).entry_block_reason())
 
+    def test_baseline_date_restarts_the_limit_but_keeps_it(self):
+        meta = [{'created_at': '2026-12-30T20:00:00+00:00', 'metadata': {'portfolio_value': 6900.0}},
+                {'created_at': '2026-07-01T20:00:00+00:00', 'metadata': {'portfolio_value': 8246.68}}]
+        for recovery in (False, True):
+            def reason(equity, baseline, recovery=recovery):
+                return _guard({'equity': equity, 'last_equity': equity}, meta, _cfg(
+                    DRAWDOWN_BASELINE_DATE=baseline, DRAWDOWN_SELF_RECOVERY=recovery,
+                )).entry_block_reason()
+            with self.subTest(self_recovery=recovery):
+                self.assertIsNone(reason(6885.0, '2026-12-30'))
+                self.assertIn('drawdown', reason(5800.0, '2026-12-30'))
+        self.assertIn('drawdown', reason(6885.0, None, recovery=False))
+
+    def test_undated_equity_still_counts_after_a_baseline(self):
+        meta = [{'metadata': {'portfolio_value': 8246.68}}]
+        self.assertIn('drawdown', _guard(
+            {'equity': 6885.0, 'last_equity': 6885.0}, meta,
+            _cfg(DRAWDOWN_BASELINE_DATE='2026-12-30')).entry_block_reason())
+
     def test_no_history_skips_drawdown(self):
         self.assertIsNone(_guard(
             {'equity': 1000.0, 'last_equity': 1000.0}, []

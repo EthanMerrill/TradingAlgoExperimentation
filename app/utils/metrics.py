@@ -1,5 +1,4 @@
 """Performance metrics for trading strategies."""
-import numpy as np
 import pandas as pd
 
 

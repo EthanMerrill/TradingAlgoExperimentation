@@ -37,6 +37,7 @@ from storage.backend import (
     _safe_datetime,
     _safe_str,
     ORDER_FIELDS,
+    STRATEGY_EVALUATION_FIELDS,
     STRATEGY_PERFORMANCE_FIELDS,
 )
 
@@ -285,6 +286,35 @@ CREATE INDEX IF NOT EXISTS idx_sdp_date
     ON strategy_daily_performance (environment, snapshot_date);
 """
 
+_DDL_STRATEGY_EVALUATIONS = """
+CREATE TABLE IF NOT EXISTS strategy_evaluations (
+    id                    SERIAL PRIMARY KEY,
+    environment           TEXT        NOT NULL,
+    iso_week              TEXT        NOT NULL,
+    data_before           TEXT        NOT NULL,
+    strategy_name         TEXT        NOT NULL,
+    mode                  TEXT        NOT NULL,
+    status                TEXT        NOT NULL,
+    reason                TEXT,
+    n_trades              INTEGER     DEFAULT 0,
+    n_excluded            INTEGER     DEFAULT 0,
+    win_rate              DOUBLE PRECISION,
+    expected_win_rate     DOUBLE PRECISION,
+    mean_return           DOUBLE PRECISION,
+    expected_mean_return  DOUBLE PRECISION,
+    shrunk_return         DOUBLE PRECISION,
+    evidence              DOUBLE PRECISION,
+    multiplier            DOUBLE PRECISION NOT NULL,
+    base_weight           DOUBLE PRECISION NOT NULL,
+    recommended_weight    DOUBLE PRECISION NOT NULL,
+    applied_weight        DOUBLE PRECISION NOT NULL,
+    details               JSONB,
+    created_at            TIMESTAMPTZ DEFAULT NOW(),
+    CONSTRAINT uq_strategy_evaluations
+        UNIQUE (environment, iso_week, strategy_name)
+);
+"""
+
 _DDL_PENDING_SIGNALS = """
 CREATE TABLE IF NOT EXISTS pending_signals (
     id              SERIAL PRIMARY KEY,
@@ -436,7 +466,8 @@ ON CONFLICT (environment, dedup_key) DO NOTHING
 _ALL_DDL = (
     _DDL_BACKTEST_RESULTS + _DDL_POSITION_SNAPSHOTS
     + _DDL_SESSION_METADATA + _DDL_ORDERS
-    + _DDL_STRATEGY_PERFORMANCE + _DDL_PENDING_SIGNALS
+    + _DDL_STRATEGY_PERFORMANCE + _DDL_STRATEGY_EVALUATIONS
+    + _DDL_PENDING_SIGNALS
     + _DDL_UNSETTLED_ENTRIES + _DDL_POSITION_METADATA + _DDL_CLOSED_TRADES
 )
 
@@ -458,15 +489,19 @@ _BACKTEST_COLS = [
 # drift here silently dropped order_id/client_order_id).
 _POSITION_COLS = POSITION_FIELDS
 
-# Column types for position_metadata / closed_trades writes.  asyncpg is strict
+# Column types for position_metadata / closed_trades / strategy_evaluations
+# writes.  asyncpg is strict
 # about parameter types: Alpaca order ids arrive as ``uuid.UUID`` (rejected for
 # TEXT: "expected str, got UUID"), strategy params as numpy ints, and so on.
 # Every value is coerced to its column's native Python type before binding.
-_INT_COLS = frozenset({"rsi_period", "rsi_lower", "rsi_upper"})
+_INT_COLS = frozenset({
+    "rsi_period", "rsi_lower", "rsi_upper", "n_trades", "n_excluded"})
 _FLOAT_COLS = frozenset({
     "alpha", "composite_score", "stop_loss_price", "take_profit_price",
     "current_rsi", "quantity", "entry_price", "exit_price",
-    "realized_return"})
+    "realized_return", "win_rate", "expected_win_rate", "mean_return",
+    "expected_mean_return", "shrunk_return", "evidence", "multiplier",
+    "base_weight", "recommended_weight", "applied_weight"})
 _BOOL_COLS = frozenset({"intraday", "exit_price_estimated"})
 _DATETIME_COLS = frozenset({"entry_date", "exit_date"})
 
@@ -1028,6 +1063,55 @@ class PostgresStorage(StorageBackend):
             return []
 
         return [dict(r) for r in rows]
+
+    # -- strategy_evaluations --------------------------------------------------
+
+    def save_strategy_evaluations(self, rows: List[Dict[str, Any]]) -> bool:
+        """Insert one weekly evaluation; an already stored week is kept."""
+        if not self._ensure_connected():
+            logger.error("Postgres not connected — cannot save evaluation")
+            return False
+        if not rows:
+            return True
+        cols = STRATEGY_EVALUATION_FIELDS
+        placeholders = ", ".join(f"${i}" for i in range(1, len(cols) + 2))
+        sql = (
+            "INSERT INTO strategy_evaluations (environment, "
+            + ", ".join(cols) + ") VALUES (" + placeholders + ") "
+            "ON CONFLICT (environment, iso_week, strategy_name) DO NOTHING"
+        )
+        try:
+            _sync(self._execute_many(sql, [
+                (self._env, *(
+                    json.dumps(row.get(c), default=_json_default)
+                    if c == "details" else _coerce_param(c, row.get(c))
+                    for c in cols))
+                for row in rows]))
+            return True
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error("Error saving strategy evaluation: %s", exc)
+            return False
+
+    def load_strategy_evaluations(
+        self, weeks: int = 1
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Rows of the latest ``weeks`` evaluated weeks, newest first."""
+        if not self._ensure_connected():
+            return None
+        try:
+            rows = _sync(self._fetch(
+                "SELECT " + ", ".join(STRATEGY_EVALUATION_FIELDS)
+                + " FROM strategy_evaluations WHERE environment = $1 "
+                "AND iso_week IN (SELECT DISTINCT iso_week "
+                "FROM strategy_evaluations WHERE environment = $1 "
+                "ORDER BY iso_week DESC LIMIT $2) "
+                "ORDER BY iso_week DESC, strategy_name",
+                self._env, int(weeks)))
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error("Error loading strategy evaluations: %s", exc)
+            return None
+        return [{**dict(r), "details": _deserialize_metadata(r["details"])}
+                for r in rows]
 
     # -- save_orders ---------------------------------------------------------
 

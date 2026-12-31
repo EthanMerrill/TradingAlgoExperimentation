@@ -6,7 +6,7 @@ import os
 import sys
 import unittest
 from datetime import datetime, timedelta
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -355,12 +355,6 @@ class TestWalkForwardValidator(unittest.TestCase):
                 oos_profitable=True,
             ))
 
-        result = WalkForwardResult(
-            symbol="AAPL", direction="long", windows=windows,
-        )
-        # Manually trigger aggregation to compute param_stability
-        # The _aggregate_windows method computes it; we call it indirectly
-        # via the validator's internal method
         validator = WalkForwardValidator(Mock())
         aggregated = validator._aggregate_windows("AAPL", "long", windows)
         # (14, 30, 70) appears in 3 out of 4 windows = 0.75

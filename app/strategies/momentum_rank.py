@@ -33,8 +33,6 @@ Live mechanics (``execution_style = "portfolio"``)
   re-bought, so a restart mid-session does not double-trade.
 """
 import logging
-import re
-import time
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -43,6 +41,7 @@ import pandas as pd
 
 from strategies.base import (
     BacktestResult, LiveSignal, RebalancePlan, Strategy, StrategyContext)
+from strategies.daily_closes import fetch_daily_closes
 from strategies.momentum_rank_signal import (
     backtest_scores, is_common_stock, rule_positions)
 from utils.calendar import to_eastern  # type: ignore
@@ -117,40 +116,9 @@ class MomentumRankStrategy(Strategy):
 
     def _fetch_closes(self, data_provider: Any, symbols: List[str],
                       start: datetime, end: datetime) -> pd.DataFrame:
-        """Wide all-adjusted daily closes (date x symbol), batched."""
-        from alpaca.data.enums import Adjustment  # pylint: disable=import-outside-toplevel
-        from alpaca.data.requests import StockBarsRequest  # pylint: disable=import-outside-toplevel
-        from alpaca.data.timeframe import TimeFrame  # pylint: disable=import-outside-toplevel
-
-        frames = []
-        for i in range(0, len(symbols), self.fetch_chunk):
-            batch = list(symbols[i:i + self.fetch_chunk])
-            attempt = 0
-            while batch and attempt < 3:
-                try:
-                    df = data_provider.historical_client.get_stock_bars(StockBarsRequest(
-                        symbol_or_symbols=batch, timeframe=TimeFrame.Day,
-                        start=start, end=end, adjustment=Adjustment.ALL)).df
-                    if df is not None and not df.empty:
-                        frames.append(df.reset_index())
-                    break
-                except Exception as e:  # pylint: disable=broad-exception-caught
-                    bad = re.search(r"invalid symbol: ([^\"']+)", str(e))
-                    if bad and bad.group(1) in batch:
-                        batch.remove(bad.group(1))
-                        continue
-                    attempt += 1
-                    logger.warning("momentum_rank: bar batch %d attempt %d failed: %s",
-                                   i // self.fetch_chunk, attempt, e)
-                    time.sleep(2 * attempt)
-            if batch and attempt >= 3:
-                raise RuntimeError(f"momentum_rank: could not fetch bars for batch {i // self.fetch_chunk}")
-        if not frames:
-            return pd.DataFrame()
-        df = pd.concat(frames)
-        df["date"] = (pd.to_datetime(df["timestamp"], utc=True)
-                      .dt.tz_convert("US/Eastern").dt.tz_localize(None).dt.normalize())
-        return df.pivot_table(index="date", columns="symbol", values="close").sort_index()
+        """Wide all-adjusted daily closes (date x symbol)."""
+        return fetch_daily_closes(data_provider, symbols, start, end,
+                                  chunk=self.fetch_chunk, owner=self.name)
 
     # ------------------------------------------------------------------
     # Rebalance
