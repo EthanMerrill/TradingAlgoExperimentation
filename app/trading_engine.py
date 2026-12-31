@@ -4,7 +4,7 @@ Handles order placement, position management, and portfolio updates.
 """
 import logging
 import time
-from dataclasses import dataclass, fields, asdict
+from dataclasses import asdict, dataclass, fields, replace
 # pylint: disable=broad-exception-caught
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -17,12 +17,13 @@ from alpaca.trading.requests import (GetOrdersRequest, LimitOrderRequest,
                                      MarketOrderRequest, StopLossRequest,
                                      TakeProfitRequest)
 from data_provider import data_provider
+from execution.rebalance import RebalanceExecutor
 from execution.sizing import (Candidate, SizingPolicy, allocate_entries,
                               annualized_volatility, strategy_budgets)
 from indicators import TechnicalIndicators
 from risk import RiskGuard
 from storage import storage
-from order import Order, generate_client_order_id
+from order import TRIM_SIDE_TAG, Order, generate_client_order_id
 from positions import Position, PositionsFetchError, PositionsManager
 from utils import ensure_utc, utc_now
 from utils.datetime_ import get_session
@@ -164,6 +165,8 @@ class TradingOpportunity:
     strategy_name: str = "rsi_mean_reversion"
     # Intraday (bar-loop) position — entry/exit managed by BarLoopEngine.
     intraday: bool = False
+    # Buys more of a holding instead of opening one (rebalance add-on).
+    add_to_existing: bool = False
 
 
 # Dataclass field names of TradingOpportunity — used to reconstruct queued
@@ -242,6 +245,8 @@ class TradingEngine:
         # symbol -> close order id: exits not confirmed filled in time,
         # followed up by manage_open_positions until they fill or die.
         self._exit_orders: Dict[str, str] = {}
+        # symbol -> partial sale awaiting its fill (see trim_position).
+        self._pending_trims: Dict[str, Dict[str, Any]] = {}
 
     def set_positions_manager(self, manager: PositionsManager) -> None:
         """Inject a shared PositionsManager instance (single source of state)."""
@@ -517,6 +522,10 @@ class TradingEngine:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return 1.0
         return min(max(float(value), 0.0), 1.0)
+
+    def _exposure_is_known(self) -> bool:
+        """False when the multiplier is a fallback for missing data."""
+        return getattr(self._risk_guard, 'exposure_known', True) is not False
 
     def _sizing_policy(self) -> SizingPolicy:
         """Position-size limits from config (optional ones default to off)."""
@@ -1029,8 +1038,13 @@ class TradingEngine:
         entry_ts = entry_date or utc_now()
         try:
             existing = (self._find_open_position(opportunity.symbol)
-                        if adopt_existing else None)
-            if existing is not None:
+                        if adopt_existing or opportunity.add_to_existing
+                        else None)
+            if existing is not None and opportunity.add_to_existing:
+                # The position keeps its entry order, date and strategy; the
+                # broker supplies the new quantity and average price.
+                self._positions_manager.invalidate_reconciliation_cache()
+            elif existing is not None:
                 existing.strategy_name = opportunity.strategy_name
                 existing.stop_loss_price = opportunity.stop_loss_price
                 existing.take_profit_price = opportunity.take_profit_price
@@ -1196,6 +1210,7 @@ class TradingEngine:
         summary = {'resolved': 0, 'filled': 0, 'pending': 0}
         if self.dry_run or self.trading_client is None:
             return summary
+        self.settle_trims()
         self._load_unsettled_entries_once()
         for key, rec in list(self._unsettled_entries.items()):
             try:
@@ -1462,7 +1477,6 @@ class TradingEngine:
         Shared by the max-hold-day and breached-stop paths.  Returns True when
         the close order was accepted.
         """
-        side = getattr(position, 'side', 'long')
         shares = abs(position.quantity)
 
         # Release any protective orders holding the shares, otherwise the
@@ -2070,7 +2084,8 @@ class TradingEngine:
         return self.place_market_close_order(
             symbol, shares, reason, side) is not None
 
-    def place_market_close_order(self, symbol: str, shares: float, reason: str = "manual", side: str = "long") -> Optional[str]:
+    def place_market_close_order(self, symbol: str, shares: float, reason: str = "manual", side: str = "long",
+                                 trim: bool = False) -> Optional[str]:
         """
         Place a market close order and return the broker order id.
 
@@ -2084,6 +2099,8 @@ class TradingEngine:
             shares: Number of shares to close (absolute value)
             reason: Human-readable reason for the exit (for logging)
             side: Position side — "long" (default) or "short"
+            trim: The order only reduces the position. Its id is tagged so
+                that it is never mistaken for the fill that closed it.
 
         Returns:
             The broker order id, or None if the order could not be placed.
@@ -2091,7 +2108,7 @@ class TradingEngine:
         is_short = side == "short"
         order_side = OrderSide.BUY if is_short else OrderSide.SELL
         action = "buy (cover)" if is_short else "sell"
-        side_tag = "BUY" if is_short else "SELL"
+        side_tag = TRIM_SIDE_TAG if trim else "BUY" if is_short else "SELL"
         side_label = "buy" if is_short else "sell"
 
         try:
@@ -2549,100 +2566,101 @@ class TradingEngine:
     def execute_rebalance_plan(self, plan: Any) -> Dict[str, Any]:
         """Carry out a ``portfolio`` strategy's RebalancePlan (RTH only).
 
-        1. Sell ``plan.exits`` that this strategy holds, at market.
-        2. Buy ``plan.entries`` in order until the strategy holds
-           ``plan.slots`` positions. Each buy is
-           ``budget * (1 - plan.min_cash_pct) / plan.slots``, capped by the
-           strategy's remaining budget and the account's cash above
-           MIN_CASH_PCT. No stop-loss/take-profit is attached.
-        Symbols held by any strategy are never bought (one position per symbol).
+        Sells first, then buys on the cash the broker actually reports; see
+        ``execution.rebalance``. Buys carry no stop-loss/take-profit, and
+        symbols held by any strategy are never opened a second time. Safe to
+        call again with a fresh plan after a partial failure.
         """
-        name = plan.strategy_name
-        summary: Dict[str, Any] = {
-            'timestamp': utc_now(), 'strategy': name, 'new_positions': 0,
-            'orders_placed': 0, 'positions_exited': 0, 'errors': [],
-            'dry_run': self.dry_run, 'orders': [],
-        }
-        try:
-            positions = self._positions_manager.get_and_reconcile_positions()
-        except PositionsFetchError as e:
-            summary['errors'].append(f"positions unavailable: {e}")
-            logger.error("Rebalance %s skipped — broker positions unavailable: %s", name, e)
-            return summary
-        open_pos = [p for p in (positions or []) if not p.closed]
+        return RebalanceExecutor(
+            self, globalConfig, lambda: data_provider.get_account_info()
+        ).run(plan)
 
-        # 1) exits
-        for symbol, reason in plan.exits:
-            pos = next((p for p in open_pos if p.symbol == symbol
-                        and getattr(p, 'strategy_name', None) == name), None)
-            if pos is None:
-                continue
-            if self._force_close_position(summary, pos, reason):
-                logger.info("🔁 %s: sold %s (%s)", name, symbol, reason)
-            else:
-                summary['errors'].append(f"{symbol}: exit failed ({reason})")
+    def buy_for_rebalance(self, strategy: str, symbol: str, shares: int,
+                          price: float, score: float = 0.0,
+                          add_to_existing: bool = False) -> bool:
+        """Open (or add to) an unbracketed long for a portfolio strategy."""
+        return self.place_buy_order(TradingOpportunity(
+            symbol=symbol, backtest_return=0.0, alpha=0.0, win_rate=0.0,
+            entry_price=price, stop_loss_price=None, take_profit_price=None,
+            composite_score=score, direction="long", strategy_name=strategy,
+            intraday=False, add_to_existing=add_to_existing), shares)
 
-        # 2) entries
-        account = data_provider.get_account_info() or {}
-        equity = float(account.get('equity', 0) or 0)
-        cash = float(account.get('cash', 0) or 0)
-        if equity <= 0:
-            summary['errors'].append("account equity unavailable")
-            return summary
-        budget = self._strategy_budgets(equity).get(name, 0.0)
-        used = self._strategy_notional_used().get(name, 0.0)
-        min_cash_pct = getattr(globalConfig, 'MIN_CASH_PCT', 0.0) or 0.0
-        investable = max(0.0, cash - equity * min_cash_pct)
-        target = budget * (1.0 - plan.min_cash_pct) / max(plan.slots, 1)
-        open_now = [p for p in self._positions_manager.positions if not p.closed]
-        held_any = {p.symbol for p in open_now}
-        held_mine = sum(1 for p in open_now if getattr(p, 'strategy_name', None) == name)
-        logger.info(
-            "🔁 %s rebalance: budget $%.2f, used $%.2f, %d/%d held, target/position $%.2f",
-            name, budget, used, held_mine, plan.slots, target)
+    def trim_position(self, position: Position, shares: int,
+                      reason: str) -> Optional[float]:
+        """Sell part of ``position``; return the confirmed proceeds.
 
-        for sig in plan.entries:
-            if held_mine >= plan.slots:
-                break
-            if sig.symbol in held_any:
-                continue
-            price = None
+        None means the sale failed or has not filled yet. An order still
+        working is followed up by ``settle_trims`` on later ticks, and
+        ``has_working_order`` keeps the symbol from being trimmed twice.
+        """
+        symbol = position.symbol
+        order_id = self.place_market_close_order(
+            symbol, shares, reason, getattr(position, 'side', 'long'),
+            trim=True)
+        if order_id is None:
+            return None
+        if self.dry_run:
+            return 0.0
+        self._pending_trims[symbol] = {
+            'order_id': order_id, 'position': replace(position),
+            'reason': reason}
+        self._wait_for_order_fill_status(order_id)
+        return self.settle_trims().get(symbol)
+
+    def settle_trims(self) -> Dict[str, float]:
+        """Record partial sales whose order has finished.
+
+        Returns symbol -> proceeds for the shares that filled. An order that
+        ended with nothing sold is dropped without an entry.
+        """
+        proceeds: Dict[str, float] = {}
+        if self.trading_client is None:
+            return proceeds
+        for symbol, rec in list(self._pending_trims.items()):
             try:
-                price = self._get_current_price(sig.symbol)
-            except Exception:  # pylint: disable=broad-exception-caught
-                price = None
-            price = float(price or sig.entry_price or 0)
-            value = min(target, budget - used, investable)
-            shares = int(value // price) if price > 0 else 0
-            if shares < 1:
-                logger.info("🔁 %s: no room for %s (value $%.2f, price $%.2f)",
-                            name, sig.symbol, value, price)
-                break
-            opportunity = TradingOpportunity(
-                symbol=sig.symbol, backtest_return=0.0, alpha=0.0, win_rate=0.0,
-                entry_price=price, stop_loss_price=None, take_profit_price=None,
-                composite_score=float(getattr(sig, 'composite_score', 0.0) or 0.0),
-                direction="long", strategy_name=name, intraday=False)
-            if self.place_buy_order(opportunity, shares):
-                held_mine += 1
-                held_any.add(sig.symbol)
-                used += shares * price
-                investable -= shares * price
-                summary['new_positions'] += 1
-                summary['orders_placed'] += 1
-                self._record_order(
-                    summary, symbol=sig.symbol, action='BUY', shares=shares,
-                    order_type='market', strategy=name,
-                    reason=f"rank_{(sig.extra or {}).get('rank', '?')}")
-            else:
-                summary['errors'].append(
-                    f"{sig.symbol}: entry failed ({self._last_order_error})")
+                order = self.trading_client.get_order_by_id(rec['order_id'])
+                status = _status_str(getattr(order, 'status', None))
+                quantity = float(getattr(order, 'filled_qty', None) or 0)
+                price = float(getattr(order, 'filled_avg_price', None) or 0)
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                logger.warning("Could not check partial sale %s of %s: %s",
+                               rec['order_id'], symbol, e)
+                continue
+            if status not in _TERMINAL_ORDER_STATUSES:
+                continue
+            del self._pending_trims[symbol]
+            if quantity <= 0 or price <= 0:
+                logger.error("Partial sale %s of %s ended '%s' unfilled",
+                             rec['order_id'], symbol, status)
+                continue
+            logger.info("Partial sale of %s: %.0f shares @ $%.2f", symbol,
+                        quantity, price)
+            self._positions_manager.record_partial_close(
+                rec['position'], quantity, price, rec['order_id'],
+                rec['reason'])
+            proceeds[symbol] = quantity * price
+        return proceeds
 
-        if not self.dry_run:
-            self._positions_manager.persist_positions()
-        logger.info("🔁 %s rebalance done: %s", name, {
-            k: summary[k] for k in ('positions_exited', 'new_positions', 'errors')})
-        return summary
+    def has_unfilled_sales(self) -> bool:
+        """True while a close or partial sale has not been confirmed."""
+        return bool(self._exit_orders or self._pending_trims)
+
+    def has_working_order(self, symbol: str) -> bool:
+        """True while any order for ``symbol`` may still change its size."""
+        return (symbol in self._pending_trims or symbol in self._exit_orders
+                or self._has_unsettled_entry(symbol)
+                or bool(self._get_active_orders_for_symbol(symbol)))
+
+    def unsettled_entry_notionals(self, strategy: str) -> Dict[str, float]:
+        """Symbol -> notional of ``strategy``'s entries that may still fill."""
+        result: Dict[str, float] = {}
+        for rec in self._unsettled_entries.values():
+            opp = rec.get('opportunity') or {}
+            if opp.get('strategy_name') == strategy:
+                result[str(rec.get('symbol'))] = (
+                    float(rec.get('shares') or 0)
+                    * float(opp.get('entry_price') or 0))
+        return result
 
     def identify_purchases(self, session_summary: Dict[str, Any], backtest_results: List[BacktestResult]) -> Dict[str, Any]:
         """

@@ -102,6 +102,16 @@ def strategy_from_client_order_id(client_order_id: Optional[str]) -> Optional[st
     return _STRATEGY_BY_ORDER_CODE.get(code)
 
 
+# Side tag of a partial sale/cover that shrinks a position but keeps it open.
+TRIM_SIDE_TAG = "TRIM"
+_TRIM_ID = re.compile(rf"-{TRIM_SIDE_TAG}-\d{{20}}")
+
+
+def is_trim_order_id(client_order_id: Optional[str]) -> bool:
+    """True for an order that only reduced a position (never its exit)."""
+    return bool(client_order_id and _TRIM_ID.search(str(client_order_id)))
+
+
 def generate_client_order_id(
     symbol: str,
     side: str,
@@ -113,7 +123,7 @@ def generate_client_order_id(
 
     Args:
         symbol: Stock symbol (sanitized to allowed characters).
-        side: Order side ("buy"/"sell"/"short"/"cover").
+        side: Order side ("buy"/"sell"/"short"/"cover") or ``TRIM_SIDE_TAG``.
         submitted_at: Timestamp to embed (defaults to ``datetime.now()``).
         suffix: Optional integer discriminator appended on collision.
         strategy: Strategy name; when it has a code in
