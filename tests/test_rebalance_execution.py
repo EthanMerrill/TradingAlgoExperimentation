@@ -375,6 +375,17 @@ def test_unsettled_entry_keeps_its_slot_and_cash(env):
     assert any("A: entry failed" in e for e in summary["errors"])
 
 
+def test_entry_left_unsettled_in_this_run_keeps_its_slot_and_cash(env):
+    """Its spare must not be bought with the same cash: both could fill."""
+    env.broker.slow = {"A"}
+    env.broker.cancel_order_by_id = Mock()             # never takes effect
+    summary = run(env, ["A", "B", "C"])
+    assert env.broker.buys() == {"A": 50, "B": 50}
+    assert len(summary["errors"]) == 1
+    env.broker.fill(env.broker.orders[0])
+    assert env.broker.cash == 0
+
+
 def test_dry_run_places_nothing(env):
     run(env, ["UP"], UP=0.5)
     env.engine.dry_run = True

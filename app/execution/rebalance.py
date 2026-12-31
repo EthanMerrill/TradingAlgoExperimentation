@@ -288,6 +288,15 @@ class RebalanceExecutor:
             used = engine._strategy_notional_used().get(name, 0.0)
         room = budget - used - sum(unsettled.values())
 
+        def reserve_if_unsettled(symbol: str) -> None:
+            """A failed buy that may still fill keeps its cash and slot too."""
+            nonlocal investable, room
+            notional = engine.unsettled_entry_notionals(name).get(symbol)
+            if notional is not None and symbol not in unsettled:
+                unsettled[symbol] = notional
+                investable -= notional
+                room -= notional
+
         def afford(target: float) -> Optional[float]:
             """Notional to buy now; None = wait for cash still on its way."""
             wanted = min(target, room)
@@ -314,6 +323,7 @@ class RebalanceExecutor:
                 investable -= shares * resize.price
                 self._record_resize(summary, name, pos.symbol, 'BUY', shares)
             else:
+                reserve_if_unsettled(pos.symbol)
                 summary['errors'].append(
                     f"{pos.symbol}: entry failed ({engine._last_order_error})")
 
@@ -364,6 +374,8 @@ class RebalanceExecutor:
                     order_type='market', strategy=name,
                     reason=f"rank_{(sig.extra or {}).get('rank', '?')}")
             else:
+                reserve_if_unsettled(sig.symbol)
+                slots_used += sig.symbol in unsettled
                 summary['errors'].append(
                     f"{sig.symbol}: entry failed ({engine._last_order_error})")
 
