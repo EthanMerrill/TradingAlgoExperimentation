@@ -9,27 +9,39 @@ strategy; new strategies plug in via a registry.
 
 ```
 app/
-├── config.py              Configuration & env vars (dev/qa/prod JSON)
-├── data_provider.py        Alpaca API — OHLCV (daily or intraday), positions, orders, snapshots
-├── strategies/             Multi-strategy framework
-│   ├── base.py             Strategy ABC, BacktestResult, LiveSignal, StrategyContext
-│   ├── registry.py         name → strategy class registry (register/get_strategy)
-│   └── rsi.py              RSIStrategy (moved from strategy.py)
-├── strategy.py             Backward-compatible re-export shim (→ strategies/)
-├── optimizer.py            Per-strategy grid-search optimization across the universe
-├── walk_forward.py         Walk-forward validation (IS/OOS windows)
-├── bar_engine.py           Intraday bar-loop engine (bar_loop strategies, session-close exits)
-├── trading_engine.py       Order execution, position sizing, OCO orders, strategy-aware dispatch
-├── positions.py            Position reconciliation (Postgres ↔ Alpaca)
-├── zscore.py               Cross-symbol Z-score normalization
-├── utils/                  Trading calendar, logging, metrics, progress helpers
-├── health_server.py        Lightweight HTTP health check + dashboard server
-├── main.py                 Orchestrator — full trading cycle runner
-└── storage/
-    ├── __init__.py          Shared singleton (selects the configured backend)
-    ├── backend.py           Abstract StorageBackend ABC + serialization helpers
-    └── postgres.py          Postgres backend — relational tables (implements StorageBackend)
+├── main.py                 Trading cycle orchestrator and command line
+├── workers.py              Long-running loops: daily schedule, bar loop, portfolio rebalances
+├── session_recorder.py     Saves each session and the per-strategy performance rows
+├── config.py               Every setting, declared once (see config_schema.py)
+├── data_provider.py        Alpaca API: bars, positions, orders, tradable universe
+├── quant/                  Signals, weighting rules and simulator shared by research and live
+├── strategies/             Strategy classes and registry (RSI, momentum rank, ETF rotation, ...)
+├── trading_engine.py       Orders, protective exits, strategy dispatch
+├── execution/              Position sizing, drawdown control, portfolio rebalancing
+├── evaluation/             Live-versus-research monitor, weight allocator, performance statistics
+├── risk.py                 Blocks or scales new entries (daily loss, drawdown, manual halt)
+├── positions.py            Position book reconciled with the broker
+├── optimizer.py, walk_forward.py, zscore.py   Per-symbol parameter search and its validation
+├── bar_engine.py           Intraday strategies
+├── health_server.py        Health check and dashboard
+├── storage/                Postgres persistence
+└── research/               Studies; strategy_lab.py is the entry point for new ideas
 ```
+
+### From idea to live
+
+1. Write the rule as a pure function in `app/quant` and add a variant to
+   `app/research/strategy_lab.py` before looking at results.
+2. Run the lab on a point-in-time panel. It charges costs, measures against
+   T-bills and SPY, compares with shuffled scores, and counts every variant
+   tried. Results so far: [docs/strategy-research.md](docs/strategy-research.md).
+3. Put the live strategy in `app/strategies`, calling the same function, and
+   add it to `strategies.enabled` with an allocation.
+4. Record what research expects in `config/strategy_expectations.json`. Once a
+   week the evaluation compares live trades with it (`strategy_evaluations`
+   table, `/api/evaluation`). In the default `shadow` mode it only records a
+   recommended weight; in `active` mode it can cut a strategy's capital, by at
+   most a fifth a week.
 
 ### Key Improvements Over Legacy Code
 
@@ -187,8 +199,6 @@ Example cron entry (weekdays, one hour after market open):
 # via pytest
 python -m pytest tests/ -v
 
-# Custom runner
-python tests/run_tests.py
 ```
 
 ### Run Specific Tests
@@ -197,10 +207,6 @@ python tests/run_tests.py
 # Single file via pytest
 python -m pytest tests/test_strategy.py -v
 
-# Via custom runner (by module name)
-python tests/run_tests.py strategy
-python tests/run_tests.py trading_engine
-python tests/run_tests.py positions_manager
 
 # Run individual file directly
 python tests/test_positions_manager.py
@@ -265,7 +271,7 @@ Tests are automatically skipped when credentials are missing.
 - 1 share per order on `F` (or `$TEST_SYMBOL`) — minimal paper account impact
 - All tests clean up after themselves (cancel unfilled orders, liquidate filled positions)
 - Handles variable order statuses based on market open/closed
-- Not part of `make test` / `tests/run_tests.py` — intended for explicit CI or manual runs
+- Not part of `make test` — intended for explicit CI or manual runs
 
 ### Test Features
 
