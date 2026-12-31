@@ -23,6 +23,7 @@ from config_schema import (
     fraction,
     integer,
     load_settings,
+    mapping,
     non_negative,
     optional,
     positive,
@@ -118,6 +119,29 @@ class Config:
         'trading.max_daily_loss_pct', 0.03, fraction)
     MAX_DRAWDOWN_HALT_PCT: float = setting(
         'trading.max_drawdown_halt_pct', 0.15, fraction)
+    # Drawdown control. With self-recovery off (default) a breach of the hard
+    # limit halts entries until equity recovers or a person intervenes; on, it
+    # halts for a cool-off and then resumes at the exposure floor.
+    DRAWDOWN_SELF_RECOVERY: bool = setting(
+        'trading.drawdown_self_recovery', False, boolean)
+    DRAWDOWN_SOFT_LIMIT_PCT: float = setting(
+        'trading.drawdown_soft_limit_pct', 0.08, fraction)
+    DRAWDOWN_EXPOSURE_FLOOR: float = setting(
+        'trading.drawdown_exposure_floor', 0.25, positive_fraction)
+    DRAWDOWN_COOLOFF_SESSIONS: int = setting(
+        'trading.drawdown_cooloff_sessions', 10, positive_count)
+    DRAWDOWN_WINDOW_SESSIONS: int = setting(
+        'trading.drawdown_window_sessions', 252, positive_count)
+    # Optional size caps, 0 = off: equity lost if the stop is hit, and the
+    # annual volatility one position may add.
+    RISK_PER_TRADE_PCT: float = setting('trading.risk_per_trade_pct', 0.0, fraction)
+    POSITION_VOL_TARGET_PCT: float = setting(
+        'trading.position_vol_target_pct', 0.0, fraction)
+    # Portfolio rebalances: relative drift tolerated before a holding is
+    # resized, and how long to wait for sale proceeds before buying.
+    REBALANCE_BAND_PCT: float = setting('trading.rebalance_band_pct', 0.20, fraction)
+    REBALANCE_CASH_WAIT_SECONDS: float = setting(
+        'trading.rebalance_cash_wait_seconds', 20, non_negative)
     TRADING_HALTED: bool = setting('trading.halted', False, boolean)
 
     # Intraday forced-exit time (ET) and lead minutes.
@@ -196,6 +220,8 @@ class Config:
     # weights. The default is the legacy RSI strategy alone.
     STRATEGIES_ENABLED: List[str] = setting(
         'strategies.enabled', ['rsi_mean_reversion'], string_list)
+    # Weekly live-vs-research evaluation (fields: evaluation/settings.py).
+    EVALUATION: Dict[str, Any] = setting('evaluation', {}, mapping)
     STRATEGY_ALLOCATION: Dict[str, float] = setting(
         'strategies.allocation', {}, weights)
 

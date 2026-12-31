@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 import session_recorder
+from evaluation.runner import run_weekly_evaluation
 from data_provider import data_provider
 from storage import storage
 from positions import PositionsFetchError, PositionsManager
@@ -532,6 +533,9 @@ class TradingAlgorithm:
         session_recorder.save_strategy_performance(
             account_info, self.positions_manager.positions,
             self.trading_engine._strategy_budgets)
+        if not dry_run:
+            # Once per ISO week; later calls return the stored decision.
+            run_weekly_evaluation(storage, globalConfig)
 
 
 async def main() -> Dict[str, Any]:

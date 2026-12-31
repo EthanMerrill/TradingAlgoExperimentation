@@ -82,7 +82,7 @@ def simulate(targets: pd.DataFrame, open_: pd.DataFrame, close: pd.DataFrame,
             if goal > 0 and shares[j] > 0 and abs(gap) < band * goal:
                 continue
             if gap < 0:
-                sell(j, -gap, price, i)
+                sell(int(j), -gap, price, i)
             elif gap > 0:
                 buys.append((j, gap, price))
         need = sum(q * p for _, q, p in buys) * (1 + cost)
@@ -102,7 +102,7 @@ def simulate(targets: pd.DataFrame, open_: pd.DataFrame, close: pd.DataFrame,
         # 2) names that stop trading: out at the last close
         for j in np.flatnonzero((shares > 0) & (last_bar <= i)):
             if i < n - 1:
-                sell(j, shares[j], marks[i, j], i)
+                sell(int(j), shares[j], marks[i, j], i)
         # 3) mark, then take today's decisions
         held = np.flatnonzero(shares)
         stock = float(shares[held] @ marks[i, held])

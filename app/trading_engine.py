@@ -17,6 +17,7 @@ from alpaca.trading.requests import (GetOrdersRequest, LimitOrderRequest,
                                      MarketOrderRequest, StopLossRequest,
                                      TakeProfitRequest)
 from data_provider import data_provider
+from evaluation.allocator import current_weights
 from execution.rebalance import RebalanceExecutor
 from execution.sizing import (Candidate, SizingPolicy, allocate_entries,
                               annualized_volatility, strategy_budgets)
@@ -513,7 +514,8 @@ class TradingEngine:
         """Per-strategy notional caps (see ``sizing.strategy_budgets``)."""
         enabled = list(getattr(globalConfig, "STRATEGIES_ENABLED", None)
                        or ["rsi_mean_reversion"])
-        allocation = getattr(globalConfig, "STRATEGY_ALLOCATION", None) or {}
+        # Configured weights, reduced by the weekly evaluation in active mode.
+        allocation = current_weights(storage, globalConfig)
         return strategy_budgets(equity, enabled, allocation)
 
     def _exposure_multiplier(self) -> float:

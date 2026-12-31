@@ -5,7 +5,7 @@ Target tables are (date x symbol) with these semantics, shared with
 w > 0 = hold ``w`` of equity. Row ``d`` is decided at the close of ``d``.
 """
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -145,7 +145,7 @@ def slot_targets(entry_score: pd.DataFrame, exit_signal: pd.DataFrame, slots: in
 
 
 def weight_targets(close: pd.DataFrame, days: Iterable[int], start: int = 0,
-                   **params) -> pd.DataFrame:
+                   **params: Any) -> pd.DataFrame:
     """Target table that applies :func:`trend_weights` on each decision day."""
     out = np.full(close.shape, np.nan, dtype=np.float32)
     need = max(params.get("sma_days", 200), params.get("vol_days", 63)) + 1

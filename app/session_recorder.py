@@ -14,6 +14,7 @@ from utils.calendar import to_eastern
 logger = logging.getLogger(__name__)
 
 DEFAULT_STRATEGY = 'rsi_mean_reversion'
+ALL_TRADES = 100_000
 
 
 def save_session(metadata: Dict[str, Any], *, dry_run: bool,
@@ -53,7 +54,8 @@ def save_strategy_performance(account_info: Mapping[str, Any],
                 "performance snapshot")
             return
         records = build_strategy_performance(
-            float(equity), positions, budgets_for(float(equity)))
+            float(equity), positions, budgets_for(float(equity)),
+            _realized_by_strategy())
         if not records:
             return
         snapshot_date = records[0]['snapshot_date']
@@ -68,14 +70,17 @@ def save_strategy_performance(account_info: Mapping[str, Any],
 
 def build_strategy_performance(equity: float,
                                positions: Optional[Iterable[Any]],
-                               budgets: Mapping[str, float]) -> List[Dict[str, Any]]:
+                               budgets: Mapping[str, float],
+                               realized: Optional[Mapping[str, float]] = None) -> List[Dict[str, Any]]:
     """One performance record per enabled strategy for today's ET date.
 
       * open_market_value — Σ current_price × |quantity| over open positions
       * unrealized_pnl    — Σ (current − entry) × quantity (negative qty =
                             short, so the sign works out naturally)
       * realized_pnl      — Σ realized_return × entry_price × |quantity|
-                            over closed positions in the book
+                            over all closed trades. ``realized`` gives the
+                            totals; without it the in-memory book is used,
+                            which only keeps the most recent trades.
 
     Strategies with no positions still get a row (zero P&L) so the daily
     series never has gaps for an enabled strategy.
@@ -98,7 +103,26 @@ def build_strategy_performance(equity: float,
             'budget_notional': budgets.get(name),
             **_totals(by_strategy.get(name, [])),
         })
+        if realized is not None:
+            records[-1]['realized_pnl'] = realized.get(name, 0.0)
     return records
+
+
+def _realized_by_strategy() -> Optional[Dict[str, float]]:
+    """Cumulative realized P&L per strategy from every stored closed trade."""
+    rows = storage.load_closed_trades(ALL_TRADES)
+    if not isinstance(rows, list):
+        return None
+    totals: Dict[str, float] = {}
+    for row in rows:
+        try:
+            pnl = (float(row['realized_return']) * float(row['entry_price'])
+                   * abs(float(row['quantity'])))
+        except (KeyError, TypeError, ValueError):
+            continue
+        name = row.get('strategy_name') or DEFAULT_STRATEGY
+        totals[name] = totals.get(name, 0.0) + pnl
+    return totals
 
 
 def _totals(positions: Iterable[Any]) -> Dict[str, Any]:

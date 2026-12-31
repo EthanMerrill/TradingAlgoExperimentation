@@ -561,8 +561,13 @@ class WalkForwardValidator:
             )
             return None
 
+        # Without this, positions opened during the warm-up bars (which lie in
+        # the in-sample period) would be counted as out-of-sample trades.
+        if getattr(strategy, "supports_trade_start", False) is True:
+            params["trade_start"] = oos_start
         result = strategy.backtest(
             oos_data, symbol, globalConfig.BACKTEST_INIT_CASH, **params)
+        params.pop("trade_start", None)
 
         # Falsification test on the untouched OOS slice: does the detection beat
         # randomly selecting the same number of sessions? Optional hook — only
@@ -589,7 +594,8 @@ class WalkForwardValidator:
         """Aggregate per-window OOS metrics into a single WalkForwardResult.
 
         Selects best parameters from the most recent profitable OOS window.
-        Falls back to most recent IS-optimized window if no OOS-profitable windows.
+        Without any validated window the parameters come from the most recent
+        in-sample window, the metrics stay zero and ``profitable`` is False.
         Computes aggregate OOS metrics across all validated windows.
         """
         result = WalkForwardResult(
@@ -647,14 +653,9 @@ class WalkForwardValidator:
                 result.best_rsi_lower = chosen.best_lower
                 result.best_rsi_upper = chosen.best_upper
                 result.best_params = dict(chosen.best_params or {})
-                result.oos_total_return = chosen.is_total_return
-                result.oos_sharpe_ratio = chosen.is_sharpe_ratio
-                result.oos_num_trades = chosen.is_num_trades
-                result.alpha = chosen.is_total_return
-                result.profitable = chosen.is_total_return > 0
-            else:
-                # No successful windows at all
-                result.profitable = False
+            # Nothing was validated out of sample, so no in-sample figure may
+            # stand in for it: the symbol must not pass the entry filters.
+            result.profitable = False
 
         # Parameter stability: fraction of IS-optimized windows that settled on
         # the same parameters. Keyed on the full params dict so it is meaningful
