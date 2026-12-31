@@ -1,374 +1,356 @@
 """
 Configuration module for the trading algorithm.
-Contains all parameters and environment variables.
+
+Trading parameters come from ``config/<environment>.json``; credentials and
+deployment switches come from environment variables.
+
+To add a config key, add one ``setting(...)`` line to :class:`Config`. The
+default lives there and nowhere else; the JSON files only need the key when an
+environment should differ from it.
 """
 import json
 import os
 from datetime import datetime, timedelta
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Tuple
 
 from dotenv import load_dotenv
+
+from config_schema import (
+    ConfigError,
+    boolean,
+    clock_time,
+    count,
+    fraction,
+    integer,
+    load_settings,
+    non_negative,
+    optional,
+    positive,
+    positive_count,
+    positive_fraction,
+    range_setting,
+    setting,
+    string_list,
+    text,
+    unknown_keys,
+    weights,
+    worker_count,
+)
 
 # Load environment variables from .env file
 load_dotenv()
 
+ENVIRONMENTS = ('dev', 'qa', 'prod')
+
+# Environment -> (API key variable, secret variable) of its Alpaca account.
+_CREDENTIAL_VARS = {
+    'dev': ('ALPACA_DEV_PAPER_KEY', 'ALPACA_DEV_PAPER_SECRET'),
+    'qa': ('ALPACA_QA_PAPER_KEY', 'ALPACA_QA_PAPER_SECRET'),
+    'prod': ('ALPACA_LIVE_KEY', 'ALPACA_LIVE_SECRET'),
+}
+_PAPER_URL = 'https://paper-api.alpaca.markets'
+_LIVE_URL = 'https://api.alpaca.markets'
+
+# Keys that used to be read; explain rather than call them typos.
+_RETIRED_KEYS = {
+    'data_filtering.min_market_cap', 'data_filtering.max_market_cap'}
+
 
 class Config:
-    """Configuration class for trading algorithm parameters."""
+    """Configuration for the trading algorithm (use ``globalConfig``)."""
 
-    def __init__(self):
+    # ----- trading ---------------------------------------------------------
+    PAPER_TRADE: bool = setting('trading.paper_trade', True, boolean)
+    MAX_POSITIONS: int = setting('trading.max_positions', 10, count)
+    MAX_NEW_POSITIONS_PER_DAY: int = setting(
+        'trading.max_new_positions', 2, count)
+    POSITION_SIZE_PCT: float = setting(
+        'trading.position_size_pct', 0.1, positive_fraction)
+    MIN_CASH_PCT: float = setting('trading.min_cash_pct', 0.1, fraction)
+    STOP_LOSS_PCT: float = setting(
+        'trading.stop_loss_pct', 0.05, positive_fraction)
+    TAKE_PROFIT_PCT: float = setting(
+        'trading.take_profit_pct', 0.15, positive_fraction)
+    MAX_HOLD_DAYS: int = setting('trading.max_hold_days', 30, positive_count)
+    MIN_WIN_RATE: float = setting('trading.min_win_rate', 0.7, fraction)
+    MIN_NUM_TRADES: int = setting('trading.min_num_trades', 3, count)
+    ENABLE_SHORT_SELLING: bool = setting(
+        'trading.enable_short_selling', False, boolean)
+    MAX_SHORT_LONG_RATIO: float = setting(
+        'trading.max_short_long_ratio', 0.30, fraction)
+
+    # Only submit entry orders during regular trading hours. Off-hours
+    # submissions queue at the broker and produce phantom positions recorded
+    # at estimated prices.
+    ENFORCE_RTH_ENTRIES: bool = setting(
+        'trading.enforce_rth_entries', True, boolean)
+    # Max seconds to wait for a cancelled, unconfirmed entry order to reach a
+    # terminal status. If it still hasn't settled, the order goes on the
+    # unsettled-entry watch list (resolved on later ticks).
+    ENTRY_CANCEL_SETTLE_SECONDS: float = setting(
+        'trading.entry_cancel_settle_seconds', 30.0, non_negative, float)
+    # Max seconds to wait for a market ENTRY to fill before cancelling it.
+    # Right after the open Alpaca can take 10s+ just to route an order; 5s
+    # cancelled every momentum_rank buy on 2026-11-16.
+    ENTRY_FILL_WAIT_SECONDS: float = setting(
+        'trading.entry_fill_wait_seconds', 30.0, non_negative, float)
+
+    # Queue entry signals generated outside regular trading hours and submit
+    # them at the next market open instead of dropping them.
+    QUEUE_OFF_HOURS_ENTRIES: bool = setting(
+        'trading.queue_off_hours_entries', True, boolean)
+    # Pending signals expire once more than this many trading sessions have
+    # opened since they were queued (see flush_queued_entries).
+    PENDING_SIGNAL_MAX_AGE_DAYS: int = setting(
+        'trading.pending_signal_max_age_days', 1, count)
+    # Queued entries are first submitted this many minutes after the open
+    # (Alpaca paper leaves market orders 'new' for 30s+ in the opening
+    # minute), and an entry that fails to fill is retried on later ticks until
+    # QUEUED_ENTRY_RETRY_MINUTES after the open.
+    QUEUED_ENTRY_START_DELAY_MINUTES: float = setting(
+        'trading.queued_entry_start_delay_minutes', 5.0, non_negative, float)
+    QUEUED_ENTRY_RETRY_MINUTES: float = setting(
+        'trading.queued_entry_retry_minutes', 60.0, non_negative, float)
+
+    # Portfolio risk controls (new entries only; see app/risk.py). 0 turns a
+    # limit off.
+    MAX_DAILY_LOSS_PCT: float = setting(
+        'trading.max_daily_loss_pct', 0.03, fraction)
+    MAX_DRAWDOWN_HALT_PCT: float = setting(
+        'trading.max_drawdown_halt_pct', 0.15, fraction)
+    TRADING_HALTED: bool = setting('trading.halted', False, boolean)
+
+    # Intraday forced-exit time (ET) and lead minutes.
+    INTRADAY_EXIT_TIME: str = setting(
+        'trading.intraday_exit_time', '15:55', clock_time)
+    INTRADAY_EXIT_LEAD_MINUTES: int = setting(
+        'trading.intraday_exit_lead_minutes', 5, non_negative)
+
+    # Reconcile cancels broker orders whose symbol has no live position (orphan
+    # legs) — a resting sell on a flat symbol can open a short.
+    CANCEL_ORPHAN_ORDERS: bool = setting(
+        'trading.cancel_orphan_orders', True, boolean)
+
+    # ----- backtesting -----------------------------------------------------
+    BACKTEST_INIT_CASH: float = setting(
+        'backtesting.init_cash', 10000, positive)
+    BACKTEST_MONTHS: int = setting('backtesting.months', 6, positive)
+    N_JOBS: int = setting('backtesting.n_jobs', -1, worker_count)
+    # Execution-cost model for backtests (applied adversely per fill)
+    BACKTEST_SLIPPAGE_BPS: float = setting(
+        'backtesting.slippage_bps', 5, non_negative)
+    BACKTEST_COMMISSION_PER_SHARE: float = setting(
+        'backtesting.commission_per_share', 0.0, non_negative)
+    BACKTEST_SEC_FEE_BPS: float = setting(
+        'backtesting.sec_fee_bps', 0.0278, non_negative)
+
+    # ----- RSI optimization ------------------------------------------------
+    # Two-stage (coarse + fine) optimization
+    RSI_FINE_TUNING_ENABLED: bool = setting(
+        'rsi_optimization.fine_tuning_enabled', False, boolean)
+    # (start, stop, step) grids; stop is exclusive.
+    RSI_PERIOD_RANGE: Tuple[int, int, int] = range_setting(
+        'rsi_optimization.period_range', (3, 34, 10))
+    RSI_LOWER_RANGE: Tuple[int, int, int] = range_setting(
+        'rsi_optimization.lower_range', (20, 41, 5))
+    RSI_UPPER_RANGE: Tuple[int, int, int] = range_setting(
+        'rsi_optimization.upper_range', (60, 85, 5))
+
+    # ----- data filtering --------------------------------------------------
+    MIN_VOLUME: int = setting('data_filtering.min_volume', 1000000, non_negative)
+    MAX_VOLUME: Optional[int] = setting(
+        'data_filtering.max_volume', None, optional(positive))
+    MIN_PRICE: float = setting('data_filtering.min_price', 15.0, non_negative)
+    MAX_PRICE: float = setting('data_filtering.max_price', 200.0, positive)
+    # Alpaca exposes no market cap, so size/quality is filtered with proxies it
+    # does expose. All default to off (None / False). Volume-based thresholds
+    # use the account's data feed (IEX on the free plan, a few percent of
+    # consolidated volume).
+    MIN_DOLLAR_VOLUME: Optional[float] = setting(
+        'data_filtering.min_dollar_volume', None, optional(non_negative))
+    MAX_MARGIN_REQUIREMENT: Optional[float] = setting(
+        'data_filtering.max_margin_requirement', None, optional(positive))
+    REQUIRE_OPTIONS: bool = setting(
+        'data_filtering.require_options', False, boolean)
+    EXCLUDE_LEVERAGED_ETFS: bool = setting(
+        'data_filtering.exclude_leveraged_etfs', False, boolean)
+
+    # ----- API, storage, retention -----------------------------------------
+    API_RATE_LIMIT_DELAY: float = setting(
+        'api.rate_limit_delay', 0.1, non_negative)
+    STORAGE_BACKEND: str = setting('storage_backend', 'postgres', text)
+    # Old backtest results are deleted at the end of every backtest run so the
+    # results table cannot grow without bound; 0 or negative keeps everything.
+    BACKTEST_RESULTS_RETENTION_DAYS: int = setting(
+        'data_retention.backtest_results_days', 30, integer)
+
+    # ----- walk-forward validation -----------------------------------------
+    WF_ENABLED: bool = setting('walk_forward.enabled', False, boolean)
+    WF_IS_MONTHS: int = setting('walk_forward.is_months', 6, positive_count)
+    WF_OOS_MONTHS: int = setting('walk_forward.oos_months', 2, positive_count)
+    WF_STEP_MONTHS: int = setting('walk_forward.step_months', 2, positive_count)
+    WF_MIN_WINDOWS: int = setting('walk_forward.min_windows', 3, positive_count)
+
+    # ----- strategies ------------------------------------------------------
+    # Ordered registry keys of the enabled strategies and their static capital
+    # weights. The default is the legacy RSI strategy alone.
+    STRATEGIES_ENABLED: List[str] = setting(
+        'strategies.enabled', ['rsi_mean_reversion'], string_list)
+    STRATEGY_ALLOCATION: Dict[str, float] = setting(
+        'strategies.allocation', {}, weights)
+
+    def __init__(self) -> None:
         self.load_environment_variables()
         self.load_json_config()
-        self.setup_data_parameters()
 
-    def load_environment_variables(self):
-        """Load API keys and credentials from environment variables."""
-        # Alpaca credentials are read directly from environment variables
-        # Set these environment variables:
-        # - ALPACA_DEV_PAPER_KEY: Your dev paper trading API key
-        # - ALPACA_DEV_PAPER_SECRET: Your dev paper trading secret key
-        # - ALPACA_QA_PAPER_KEY: Your qa paper trading API key
-        # - ALPACA_QA_PAPER_SECRET: Your qa paper trading secret key
-        # - ALPACA_LIVE_KEY: Your live trading API key (for prod only)
-        # - ALPACA_LIVE_SECRET: Your live trading secret key (for prod only)
-        # - ENVIRONMENT: Environment setting (dev, qa, prod) - defaults to 'dev'
+    def load_environment_variables(self) -> None:
+        """Read the environment name and deployment switches.
 
-        # Environment setting (dev, qa, prod)
-        self.ENVIRONMENT = os.getenv('ENVIRONMENT', 'dev').lower()
-        if self.ENVIRONMENT not in ['dev', 'qa', 'prod']:
+        Alpaca credentials stay in the environment and are read on demand by
+        :meth:`get_alpaca_config`: ALPACA_DEV_PAPER_*, ALPACA_QA_PAPER_* and,
+        for prod only, ALPACA_LIVE_* (each with a KEY and a SECRET).
+        """
+        self.ENVIRONMENT: str = os.getenv('ENVIRONMENT', 'dev').lower()
+        if self.ENVIRONMENT not in ENVIRONMENTS:
             print(
                 f"Warning: Invalid ENVIRONMENT value '{self.ENVIRONMENT}'. Must be 'dev', 'qa', or 'prod'. Defaulting to 'dev'.")
             self.ENVIRONMENT = 'dev'
 
-        # Check for required environment variables based on environment
-        if self.ENVIRONMENT == 'dev':
-            required_vars = ['ALPACA_DEV_PAPER_KEY', 'ALPACA_DEV_PAPER_SECRET']
-        elif self.ENVIRONMENT == 'qa':
-            required_vars = ['ALPACA_QA_PAPER_KEY', 'ALPACA_QA_PAPER_SECRET']
-        elif self.ENVIRONMENT == 'prod':
-            required_vars = ['ALPACA_LIVE_KEY', 'ALPACA_LIVE_SECRET']
-
+        required_vars = _CREDENTIAL_VARS[self.ENVIRONMENT]
         missing_vars = [var for var in required_vars if not os.getenv(var)]
-
         if missing_vars:
             print(
                 f"Warning: Missing required environment variables for {self.ENVIRONMENT} environment: {missing_vars}")
             print("Set these environment variables for the algorithm to work properly.")
 
-        # Optional variables
-        # DATABASE_URL: Postgres connection string (required when STORAGE_BACKEND=postgres)
-        #   Format: postgresql://user:password@host:port/dbname
-        optional_vars = ['DATABASE_URL']
-        for var in optional_vars:
-            if not os.getenv(var):
-                print(f"Info: Optional environment variable {var} not set.")
+        # Postgres connection string (used when STORAGE_BACKEND=postgres):
+        # postgresql://user:password@host:port/dbname
+        self.DATABASE_URL: str = os.getenv('DATABASE_URL', '')
+        if not self.DATABASE_URL:
+            print("Info: Optional environment variable DATABASE_URL not set.")
 
         # Never print the secret value itself — only whether it is present.
         # (This previously echoed the full key, including the LIVE key in prod.)
-        secret_env = (
-            'ALPACA_DEV_PAPER_SECRET' if self.ENVIRONMENT == 'dev'
-            else 'ALPACA_QA_PAPER_SECRET' if self.ENVIRONMENT == 'qa'
-            else 'ALPACA_LIVE_SECRET'
-        )
+        secret_env = required_vars[1]
         print(
             f"Info: Running in '{self.ENVIRONMENT}' environment. "
             f"Alpaca secret ({secret_env}): "
             f"{'loaded' if os.getenv(secret_env) else 'Not Set'}")
 
-    def load_json_config(self):
-        """Load configuration from environment-specific JSON file."""
-        config_dir = os.path.join(os.path.dirname(
-            os.path.dirname(os.path.abspath(__file__))), 'config')
-        config_file = os.path.join(config_dir, f'{self.ENVIRONMENT}.json')
+        # Keep-alive mode: when true, container idles after completion instead
+        # of exiting. Set KEEP_ALIVE=true in Coolify env vars; leave unset on
+        # GCP Cloud Run to scale-to-zero after execution.
+        self.KEEP_ALIVE: bool = os.getenv(
+            'KEEP_ALIVE', 'false').lower() in ('true', '1', 'yes')
+        self.HEALTH_PORT: int = int(os.getenv('HEALTH_PORT', '8080'))
+        # Daily schedule time in Eastern Time (HH:MM, 24h). When set, the app
+        # auto-triggers a cycle at this time each day. Empty disables it.
+        self.SCHEDULE_TIME: str = os.getenv('SCHEDULE_TIME', '').strip()
+        if self.SCHEDULE_TIME:
+            error = clock_time(self.SCHEDULE_TIME)
+            if error:
+                raise ConfigError(
+                    f"SCHEDULE_TIME = {self.SCHEDULE_TIME!r} {error}")
 
-        try:
-            with open(config_file, 'r') as f:
-                config_data = json.load(f)
+    def load_json_config(self) -> None:
+        """Load and validate ``config/<environment>.json``.
 
-            # Trading parameters
-            trading = config_data.get('trading', {})
-            self.PAPER_TRADE = trading.get('paper_trade', True)
-            self.MAX_POSITIONS = trading.get('max_positions', 10)
-            self.MAX_NEW_POSITIONS_PER_DAY = trading.get(
-                'max_new_positions', 2)
-            self.POSITION_SIZE_PCT = trading.get('position_size_pct', 0.1)
-            self.MIN_CASH_PCT = trading.get('min_cash_pct', 0.1)
-            self.STOP_LOSS_PCT = trading.get('stop_loss_pct', 0.05)
-            self.TAKE_PROFIT_PCT = trading.get('take_profit_pct', 0.15)
-            self.MAX_HOLD_DAYS = trading.get('max_hold_days', 30)
-            self.MIN_WIN_RATE = trading.get('min_win_rate', 0.7)
-            self.MIN_NUM_TRADES = trading.get('min_num_trades', 3)
-            self.ENABLE_SHORT_SELLING = trading.get(
-                'enable_short_selling', False)
-            self.MAX_SHORT_LONG_RATIO = trading.get(
-                'max_short_long_ratio', 0.30)
+        A missing or unreadable file falls back to the declared defaults in
+        dev and qa. In prod it is fatal: silently trading real money on
+        defaults nobody chose is worse than not starting. An unsafe value is
+        fatal everywhere.
+        """
+        config_file = self._config_file()
+        data, loaded = self._read_json(config_file)
+        problems = load_settings(self, data)
+        if not problems:
+            problems = self._cross_field_problems()
+        if problems:
+            raise ConfigError(
+                f"Invalid configuration in {config_file}:\n  - "
+                + "\n  - ".join(problems))
 
-            # Only submit entry orders during regular trading hours. Off-hours
-            # submissions queue at the broker and produce phantom positions
-            # recorded at estimated prices.
-            self.ENFORCE_RTH_ENTRIES = trading.get(
-                'enforce_rth_entries', True)
-
-            # Max seconds to wait for a cancelled, unconfirmed entry order to
-            # reach a terminal status. If it still hasn't settled, the order
-            # goes on the unsettled-entry watch list (resolved on later ticks).
-            self.ENTRY_CANCEL_SETTLE_SECONDS = float(trading.get(
-                'entry_cancel_settle_seconds', 30))
-
-            # Max seconds to wait for a market ENTRY to fill before cancelling
-            # it. Right after the open Alpaca can take 10s+ just to route an
-            # order; 5s cancelled every momentum_rank buy on 2026-11-16.
-            self.ENTRY_FILL_WAIT_SECONDS = float(trading.get(
-                'entry_fill_wait_seconds', 30))
-
-            # Queue entry signals generated outside regular trading hours and
-            # submit them at the next market open instead of dropping them.
-            self.QUEUE_OFF_HOURS_ENTRIES = trading.get(
-                'queue_off_hours_entries', True)
-
-            # Pending signals expire once more than this many trading
-            # sessions have opened since they were queued (see
-            # flush_queued_entries).
-            self.PENDING_SIGNAL_MAX_AGE_DAYS = trading.get(
-                'pending_signal_max_age_days', 1)
-
-            # Queued entries are first submitted this many minutes after the
-            # open (Alpaca paper leaves market orders 'new' for 30s+ in the
-            # opening minute), and an entry that fails to fill is retried on
-            # later ticks until QUEUED_ENTRY_RETRY_MINUTES after the open.
-            self.QUEUED_ENTRY_START_DELAY_MINUTES = float(trading.get(
-                'queued_entry_start_delay_minutes', 5))
-            self.QUEUED_ENTRY_RETRY_MINUTES = float(trading.get(
-                'queued_entry_retry_minutes', 60))
-
-            # Portfolio risk controls (new entries only; see app/risk.py).
-            self.MAX_DAILY_LOSS_PCT = trading.get('max_daily_loss_pct', 0.03)
-            self.MAX_DRAWDOWN_HALT_PCT = trading.get(
-                'max_drawdown_halt_pct', 0.15)
-            self.TRADING_HALTED = trading.get('halted', False)
-
-            # Intraday forced-exit time (ET) and lead minutes.
-            self.INTRADAY_EXIT_TIME = trading.get(
-                'intraday_exit_time', '15:55')
-            self.INTRADAY_EXIT_LEAD_MINUTES = trading.get(
-                'intraday_exit_lead_minutes', 5)
-
-            # Reconcile cancels broker orders whose symbol has no live position
-            # (orphan legs) — a resting sell on a flat symbol can open a short.
-            self.CANCEL_ORPHAN_ORDERS = trading.get(
-                'cancel_orphan_orders', True)
-
-            # Backtesting parameters
-            backtesting = config_data.get('backtesting', {})
-            self.BACKTEST_INIT_CASH = backtesting.get('init_cash', 10000)
-            self.BACKTEST_MONTHS = backtesting.get('months', 6)
-            self.N_JOBS = backtesting.get('n_jobs', -1)
-            # Execution-cost model for backtests (applied adversely per fill)
-            self.BACKTEST_SLIPPAGE_BPS = backtesting.get('slippage_bps', 5)
-            self.BACKTEST_COMMISSION_PER_SHARE = backtesting.get(
-                'commission_per_share', 0.0)
-            self.BACKTEST_SEC_FEE_BPS = backtesting.get('sec_fee_bps', 0.0278)
-            self.BACKTEST_START_DATE = datetime.now() - timedelta(days=self.BACKTEST_MONTHS * 30)
-
-            # RSI optimization ranges
-            rsi_opt = config_data.get('rsi_optimization', {})
-            period_range = rsi_opt.get('period_range', {})
-            lower_range = rsi_opt.get('lower_range', {})
-            upper_range = rsi_opt.get('upper_range', {})
-
-            # Feature flag: enable/disable two-stage (coarse + fine) optimization
-            self.RSI_FINE_TUNING_ENABLED = rsi_opt.get(
-                'fine_tuning_enabled', False)
-
-            self.RSI_PERIOD_RANGE = (
-                period_range.get('start', 3),
-                period_range.get('stop', 34),
-                period_range.get('step', 10)
-            )
-
-            self.RSI_LOWER_RANGE = (
-                lower_range.get('start', 20),
-                lower_range.get('stop', 41),
-                lower_range.get('step', 5)
-            )
-
-            self.RSI_UPPER_RANGE = (
-                upper_range.get('start', 60),
-                upper_range.get('stop', 85),
-                upper_range.get('step', 5)
-            )
-
-            # Data filtering parameters
-            data_filtering = config_data.get('data_filtering', {})
-            self.MIN_VOLUME = data_filtering.get('min_volume', 1000000)
-            self.MIN_PRICE = data_filtering.get('min_price', 15.0)
-            self.MAX_PRICE = data_filtering.get('max_price', 200.0)
-            self.MAX_VOLUME = data_filtering.get('max_volume')
-            # Alpaca exposes no market cap, so size/quality is filtered with
-            # proxies it does expose. All default to off (None / False).
-            # Volume-based thresholds use the account's data feed (IEX on the
-            # free plan, a few percent of consolidated volume).
-            self.MIN_DOLLAR_VOLUME = data_filtering.get('min_dollar_volume')
-            self.MAX_MARGIN_REQUIREMENT = data_filtering.get(
-                'max_margin_requirement')
-            self.REQUIRE_OPTIONS = data_filtering.get('require_options', False)
-            self.EXCLUDE_LEVERAGED_ETFS = data_filtering.get(
-                'exclude_leveraged_etfs', False)
-            for dead_key in ('min_market_cap', 'max_market_cap'):
-                if dead_key in data_filtering:
-                    print(f"Warning: data_filtering.{dead_key} is ignored — "
-                          "Alpaca provides no market cap. Use min_dollar_volume / "
-                          "max_margin_requirement / require_options instead.")
-
-            # API parameters
-            api = config_data.get('api', {})
-            self.API_RATE_LIMIT_DELAY = api.get('rate_limit_delay', 0.1)
-
-            # Storage backend selection
-            self.STORAGE_BACKEND = config_data.get('storage_backend', 'postgres')
-
-            # Data retention: old backtest results are deleted at the end of
-            # every backtest run so the results table cannot grow without
-            # bound. Set 'backtest_results_days' to 0 (or negative) to keep
-            # everything.
-            data_retention = config_data.get('data_retention', {})
-            self.BACKTEST_RESULTS_RETENTION_DAYS = data_retention.get(
-                'backtest_results_days', 30)
-            print(
-                f"Info: Backtest results retention = "
-                f"{self.BACKTEST_RESULTS_RETENTION_DAYS} day(s)")
-
-            # Walk-forward validation parameters
-            walk_forward = config_data.get('walk_forward', {})
-            self.WF_ENABLED = walk_forward.get('enabled', False)
-            self.WF_IS_MONTHS = walk_forward.get('is_months', 6)
-            self.WF_OOS_MONTHS = walk_forward.get('oos_months', 2)
-            self.WF_STEP_MONTHS = walk_forward.get('step_months', 2)
-            self.WF_MIN_WINDOWS = walk_forward.get('min_windows', 3)
-
-            # Multi-strategy configuration: ordered list of enabled strategy
-            # registry keys and static capital-allocation weights (sum 1.0).
-            # Absent/missing keys default to the legacy RSI strategy so the
-            # default behavior is unchanged (see MULTI_STRATEGY_PLAN.md).
-            strategies_cfg = config_data.get('strategies', {})
-            self.STRATEGIES_ENABLED = strategies_cfg.get(
-                'enabled', ['rsi_mean_reversion'])
-            self.STRATEGY_ALLOCATION = strategies_cfg.get('allocation', {})
-
-            # Keep-alive mode: when true, container idles after completion
-            # instead of exiting. Set KEEP_ALIVE=true in Coolify env vars;
-            # leave unset on GCP Cloud Run to scale-to-zero after execution.
-            self.KEEP_ALIVE = os.getenv(
-                'KEEP_ALIVE', 'false').lower() in ('true', '1', 'yes')
-            self.HEALTH_PORT = int(os.getenv('HEALTH_PORT', '8080'))
-            # Daily schedule time in Eastern Time (HH:MM, 24h).
-            # When set, the app auto-triggers a cycle at this time each day.
-            # Leave empty to disable automatic scheduling.
-            self.SCHEDULE_TIME = os.getenv('SCHEDULE_TIME', '').strip()
-            print(
-                f"Info: KEEP_ALIVE = {self.KEEP_ALIVE}, HEALTH_PORT = {self.HEALTH_PORT}, SCHEDULE_TIME = {self.SCHEDULE_TIME or '(disabled)'}")
-
+        self._warn_about_ignored_keys(data)
+        print(
+            f"Info: Backtest results retention = "
+            f"{self.BACKTEST_RESULTS_RETENTION_DAYS} day(s)")
+        print(
+            f"Info: KEEP_ALIVE = {self.KEEP_ALIVE}, HEALTH_PORT = {self.HEALTH_PORT}, SCHEDULE_TIME = {self.SCHEDULE_TIME or '(disabled)'}")
+        if loaded:
             print(f"Info: Loaded configuration from {config_file}")
 
-        except FileNotFoundError:
-            print(
-                f"Warning: Configuration file {config_file} not found. Using default values.")
-            self.setup_trading_parameters()
-            self.setup_backtesting_parameters()
+    def _config_file(self) -> str:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return os.path.join(root, 'config', f'{self.ENVIRONMENT}.json')
+
+    def _read_json(self, config_file: str) -> Tuple[Any, bool]:
+        """(content, True), or ({}, False) when dev/qa fall back to defaults."""
+        try:
+            with open(config_file, 'r', encoding='utf-8') as f:
+                return json.load(f), True
+        except FileNotFoundError as e:
+            problem, cause = f"Configuration file {config_file} not found", e
         except json.JSONDecodeError as e:
-            print(
-                f"Error: Invalid JSON in {config_file}: {e}. Using default values.")
-            self.setup_trading_parameters()
-            self.setup_backtesting_parameters()
+            problem, cause = f"Invalid JSON in {config_file}: {e}", e
+        if self.ENVIRONMENT == 'prod':
+            raise ConfigError(
+                f"{problem}. Refusing to run prod on default values.") from cause
+        print(f"Warning: {problem}. Using default values.")
+        return {}, False
 
-    def setup_trading_parameters(self):
-        """Set up trading-related parameters (fallback method)."""
-        # Trading mode
-        self.PAPER_TRADE = True
+    def _cross_field_problems(self) -> List[str]:
+        """Values that are fine alone but not together."""
+        problems = []
+        if self.MIN_PRICE > self.MAX_PRICE:
+            problems.append(
+                f"data_filtering.min_price ({self.MIN_PRICE}) is above "
+                f"max_price ({self.MAX_PRICE})")
+        if self.MAX_VOLUME is not None and self.MIN_VOLUME > self.MAX_VOLUME:
+            problems.append(
+                f"data_filtering.min_volume ({self.MIN_VOLUME}) is above "
+                f"max_volume ({self.MAX_VOLUME})")
+        return problems
 
-        # Portfolio management
-        self.MAX_POSITIONS = 10
-        self.MAX_NEW_POSITIONS_PER_DAY = 2
-        self.POSITION_SIZE_PCT = 0.1  # 10% per position
-        self.MIN_CASH_PCT = 0.1  # 10% minimum cash
+    def _warn_about_ignored_keys(self, data: Dict[str, Any]) -> None:
+        for key in unknown_keys(type(self), data):
+            if key in _RETIRED_KEYS:
+                print(f"Warning: {key} is ignored — "
+                      "Alpaca provides no market cap. Use min_dollar_volume / "
+                      "max_margin_requirement / require_options instead.")
+            else:
+                print(f"Warning: unknown configuration key '{key}' is ignored "
+                      "(typo?)")
+        unused = set(self.STRATEGY_ALLOCATION) - set(self.STRATEGIES_ENABLED)
+        if unused:
+            print("Warning: strategies.allocation has weights for strategies "
+                  f"that are not enabled: {sorted(unused)}")
 
-        # Risk management
-        self.STOP_LOSS_PCT = 0.05  # 5% stop loss
-        self.TAKE_PROFIT_PCT = 0.15  # 15% take profit
-        self.MAX_HOLD_DAYS = 30  # Max 30 days per trade
-        self.MIN_WIN_RATE = 0.7  # Minimum win rate of 70%
-        self.ENABLE_SHORT_SELLING = False
-        self.MAX_SHORT_LONG_RATIO = 0.30  # Max 30% short notional exposure
+    def validate_strategies(self) -> None:
+        """Raise when an enabled strategy is not registered.
 
-        # Only submit entry orders during regular trading hours.
-        self.ENFORCE_RTH_ENTRIES = True
-        # Max seconds to wait for a cancelled entry to settle (see above).
-        self.ENTRY_CANCEL_SETTLE_SECONDS = 30.0
-        # Max seconds to wait for a market entry to fill (see above).
-        self.ENTRY_FILL_WAIT_SECONDS = 30.0
+        Called at startup rather than while loading: the strategy modules
+        import ``globalConfig`` themselves.
+        """
+        # pylint: disable=import-outside-toplevel
+        from strategies.registry import get_strategy
+        unknown = []
+        for name in self.STRATEGIES_ENABLED:
+            try:
+                get_strategy(name)
+            except ValueError as e:
+                unknown.append(str(e))
+        if unknown:
+            raise ConfigError(
+                "strategies.enabled: " + "; ".join(unknown))
 
-        # Queue off-hours entry signals for the next market open.
-        self.QUEUE_OFF_HOURS_ENTRIES = True
-        # Trading sessions a queued signal may span before expiring.
-        self.PENDING_SIGNAL_MAX_AGE_DAYS = 1
-        # Queued entries: first submit / last retry, in minutes after the open.
-        self.QUEUED_ENTRY_START_DELAY_MINUTES = 5.0
-        self.QUEUED_ENTRY_RETRY_MINUTES = 60.0
+    @property
+    def BACKTEST_START_DATE(self) -> datetime:  # pylint: disable=invalid-name
+        """Start of the backtest window, relative to *now*.
 
-        # Portfolio risk controls (new entries only; see app/risk.py).
-        self.MAX_DAILY_LOSS_PCT = 0.03
-        self.MAX_DRAWDOWN_HALT_PCT = 0.15
-        self.TRADING_HALTED = False
-
-        self.INTRADAY_EXIT_TIME = "15:55"
-        self.INTRADAY_EXIT_LEAD_MINUTES = 5
-
-        # Cancel broker orders on symbols with no live position (orphans).
-        self.CANCEL_ORPHAN_ORDERS = True
-
-        # Keep-alive & health server defaults
-        self.KEEP_ALIVE = os.getenv(
-            'KEEP_ALIVE', 'false').lower() in ('true', '1', 'yes')
-        self.HEALTH_PORT = int(os.getenv('HEALTH_PORT', '8080'))
-        self.SCHEDULE_TIME = os.getenv('SCHEDULE_TIME', '').strip()
-
-    def setup_backtesting_parameters(self):
-        """Set up backtesting parameters (fallback method)."""
-        self.BACKTEST_INIT_CASH = 10000
-        self.BACKTEST_MONTHS = 6
-        self.N_JOBS = -1  # -1 = use all available cores
-        self.BACKTEST_SLIPPAGE_BPS = 5
-        self.BACKTEST_COMMISSION_PER_SHARE = 0.0
-        self.BACKTEST_SEC_FEE_BPS = 0.0278
-        self.BACKTEST_START_DATE = datetime.now() - timedelta(days=self.BACKTEST_MONTHS * 30)
-
-        # RSI optimization ranges
-        self.RSI_FINE_TUNING_ENABLED = False
-        self.RSI_PERIOD_RANGE = (3, 34, 10)
-        self.RSI_LOWER_RANGE = (20, 41, 5)
-        self.RSI_UPPER_RANGE = (60, 85, 5)
-
-        # Walk-forward validation defaults
-        self.WF_ENABLED = False
-        self.WF_IS_MONTHS = 6
-        self.WF_OOS_MONTHS = 2
-        self.WF_STEP_MONTHS = 2
-        self.WF_MIN_WINDOWS = 3
-
-        # Multi-strategy defaults (legacy behavior: RSI strategy only)
-        self.STRATEGIES_ENABLED = ['rsi_mean_reversion']
-        self.STRATEGY_ALLOCATION = {}
-
-    def setup_data_parameters(self):
-        """Set up data filtering parameters (fallback handled in load_json_config)."""
-        # Storage backend — only default to postgres if load_json_config did not
-        # already set it (otherwise this would clobber the JSON-configured
-        # backend).  load_json_config sets it from the JSON on success; on
-        # config-file failure it is left unset here so we fall back to postgres.
-        if not hasattr(self, 'STORAGE_BACKEND'):
-            self.STORAGE_BACKEND = 'postgres'
-        # Postgres connection string (used when STORAGE_BACKEND=postgres)
-        self.DATABASE_URL = os.getenv('DATABASE_URL', '')
+        Computed on every read: the process stays up for weeks (KEEP_ALIVE),
+        and a date fixed at import made the window grow by a day per day.
+        """
+        return datetime.now() - timedelta(days=self.BACKTEST_MONTHS * 30)
 
     def get_alpaca_config(self) -> Dict[str, str]:
         """
@@ -377,48 +359,22 @@ class Config:
         Environment-specific key mapping:
         - dev: Uses ALPACA_DEV_PAPER_KEY/SECRET (always paper trading)
         - qa: Uses ALPACA_QA_PAPER_KEY/SECRET (always paper trading)
-        - prod: Uses ALPACA_LIVE_KEY/SECRET for live trading, or QA paper for safety
+        - prod: Uses ALPACA_LIVE_KEY/SECRET for live trading, or the QA paper
+          account when PAPER_TRADE is on, as a safety measure
 
         Returns:
             Dictionary with api_key, secret_key, and base_url
         """
-        if self.ENVIRONMENT == 'dev':
-            # Dev environment always uses paper trading
-            return {
-                'api_key': os.environ.get('ALPACA_DEV_PAPER_KEY', ''),
-                'secret_key': os.environ.get('ALPACA_DEV_PAPER_SECRET', ''),
-                'base_url': 'https://paper-api.alpaca.markets'
-            }
-        elif self.ENVIRONMENT == 'qa':
-            # QA environment always uses paper trading
-            return {
-                'api_key': os.environ.get('ALPACA_QA_PAPER_KEY', ''),
-                'secret_key': os.environ.get('ALPACA_QA_PAPER_SECRET', ''),
-                'base_url': 'https://paper-api.alpaca.markets'
-            }
-        elif self.ENVIRONMENT == 'prod':
-            # Prod environment can use either paper or live trading based on PAPER_TRADE setting
-            if self.PAPER_TRADE:
-                # Use QA paper account for prod paper trading as a safety measure
-                return {
-                    'api_key': os.environ.get('ALPACA_QA_PAPER_KEY', ''),
-                    'secret_key': os.environ.get('ALPACA_QA_PAPER_SECRET', ''),
-                    'base_url': 'https://paper-api.alpaca.markets'
-                }
-            else:
-                # Use live trading account
-                return {
-                    'api_key': os.environ.get('ALPACA_LIVE_KEY', ''),
-                    'secret_key': os.environ.get('ALPACA_LIVE_SECRET', ''),
-                    'base_url': 'https://api.alpaca.markets'
-                }
-        else:
-            # Fallback to dev paper account
-            return {
-                'api_key': os.environ.get('ALPACA_DEV_PAPER_KEY', ''),
-                'secret_key': os.environ.get('ALPACA_DEV_PAPER_SECRET', ''),
-                'base_url': 'https://paper-api.alpaca.markets'
-            }
+        live = self.ENVIRONMENT == 'prod' and not self.PAPER_TRADE
+        account = self.ENVIRONMENT
+        if account == 'prod' and not live:
+            account = 'qa'
+        key_var, secret_var = _CREDENTIAL_VARS[account]
+        return {
+            'api_key': os.environ.get(key_var, ''),
+            'secret_key': os.environ.get(secret_var, ''),
+            'base_url': _LIVE_URL if live else _PAPER_URL,
+        }
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert configuration to dictionary for logging."""
