@@ -92,6 +92,33 @@ def _cfg_flag(name: str) -> bool:
     return getattr(globalConfig, name, False) is True
 
 
+# Alpaca's limit of symbols per snapshot request, and tries per batch.
+SNAPSHOT_BATCH_SIZE = 100
+SNAPSHOT_ATTEMPTS = 3
+
+
+def _part(source: Any, name: str) -> Any:
+    """Field of an SDK object or of the equivalent raw dict."""
+    return source.get(name) if isinstance(source, dict) else getattr(source, name, None)
+
+
+def _is_tradable_size(snapshot: Any) -> bool:
+    """Whether a snapshot is within the configured price and volume limits."""
+    trade, quote = _part(snapshot, 'latest_trade'), _part(snapshot, 'latest_quote')
+    price = _part(trade, 'price') if trade else _part(quote, 'bid_price') if quote else None
+    bar = _part(snapshot, 'previous_daily_bar')
+    volume = _part(bar, 'volume') if bar else None
+    if price is None or volume is None:
+        return False
+    price, volume = float(price), float(volume)
+    max_volume = getattr(globalConfig, 'MAX_VOLUME', None)
+    min_dollar_volume = _cfg_number('MIN_DOLLAR_VOLUME')
+    return (globalConfig.MIN_PRICE <= price <= globalConfig.MAX_PRICE
+            and volume >= globalConfig.MIN_VOLUME
+            and (max_volume is None or volume <= max_volume)
+            and (min_dollar_volume is None or price * volume >= min_dollar_volume))
+
+
 def _passes_asset_filters(asset: Any) -> bool:
     """Universe filters that need only the Alpaca asset record.
 
@@ -728,140 +755,59 @@ class DataProvider:
             return pd.DataFrame()
 
     def _filter_symbols_by_price(self, symbols: List[str]) -> List[str]:
-        """
-        Filter symbols by price, volume and dollar volume using snapshots.
+        """Symbols within the price, volume and dollar-volume limits.
 
         Volume is the previous daily bar from the account's data feed. On the
         free IEX feed that is only a few percent of consolidated volume, so
         ``min_volume`` / ``min_dollar_volume`` thresholds are in IEX terms.
 
-        Args:
-            symbols: List of symbols to filter
-
-        Returns:
-            List of symbols that meet the price / volume criteria
+        A batch whose snapshots cannot be fetched is left out: trading fewer
+        names for a day is safer than trading unfiltered ones.
         """
         if not self.historical_client:
             logger.warning(
                 "Historical client not initialized - skipping price filtering")
             return symbols
 
-        try:
-            # Process symbols in batches to avoid API limits
-            batch_size = 100  # Alpaca snapshot API limit
-            filtered_symbols = []
+        passed: List[str] = []
+        unavailable = 0
+        for i in range(0, len(symbols), SNAPSHOT_BATCH_SIZE):
+            batch = symbols[i:i + SNAPSHOT_BATCH_SIZE]
+            snapshots = self._fetch_snapshots(batch)
+            if snapshots is None:
+                unavailable += len(batch)
+                continue
+            passed.extend(s for s in batch
+                          if s in snapshots and _is_tradable_size(snapshots[s]))
+            time.sleep(self._rate_limit_delay)
+        if unavailable:
+            logger.error("No snapshots for %d of %d symbols — left out of "
+                         "today's universe", unavailable, len(symbols))
+        logger.info(
+            "Universe filtering: %d/%d symbols passed ($%s - $%s, volume %s - %s, "
+            "dollar volume >= %s)", len(passed), len(symbols),
+            globalConfig.MIN_PRICE, globalConfig.MAX_PRICE, globalConfig.MIN_VOLUME,
+            getattr(globalConfig, 'MAX_VOLUME', None), _cfg_number('MIN_DOLLAR_VOLUME'))
+        return passed
 
-            for i in range(0, len(symbols), batch_size):
-                batch = symbols[i:i + batch_size]
-
-                # Get snapshots for this batch
-                try:
-                    request = StockSnapshotRequest(symbol_or_symbols=batch)
-                    snapshots = self.historical_client.get_stock_snapshot(
-                        request)
-
-                    # Check if we got a valid response (should be a dict)
-                    if not isinstance(snapshots, dict):
-                        logger.warning(
-                            "Invalid snapshot response for batch %d: %s", i//batch_size + 1, type(snapshots))
-                        # Include all symbols in this batch as fallback
-                        filtered_symbols.extend(batch)
-                        time.sleep(self._rate_limit_delay)
-                        continue
-
-                    # Filter by price and volume
-                    for symbol in batch:
-                        if symbol in snapshots:
-                            snapshot = snapshots[symbol]
-
-                            # Handle both Snapshot object and dict responses
-                            current_price = None
-                            daily_volume = None
-
-                            # Try to get price from latest_trade
-                            if hasattr(snapshot, 'latest_trade') and snapshot.latest_trade:
-                                # Snapshot object format
-                                current_price = float(
-                                    snapshot.latest_trade.price)
-                            elif isinstance(snapshot, dict) and snapshot.get('latest_trade'):
-                                # Dict format
-                                current_price = float(
-                                    snapshot['latest_trade']['price'])
-
-                            # Fallback to bid price if no trade data
-                            if current_price is None:
-                                latest_quote = getattr(snapshot, 'latest_quote', None) or (
-                                    snapshot.get('latest_quote') if isinstance(snapshot, dict) else None)
-                                if latest_quote:
-                                    # Get bid price from quote
-                                    if hasattr(latest_quote, 'bid_price'):
-                                        current_price = float(
-                                            latest_quote.bid_price)
-                                    elif isinstance(latest_quote, dict) and 'bid_price' in latest_quote:
-                                        current_price = float(
-                                            latest_quote['bid_price'])
-
-                            # Get volume from previous_daily_bar
-                            previous_bar = getattr(snapshot, 'previous_daily_bar', None) or (
-                                snapshot.get('previous_daily_bar') if isinstance(snapshot, dict) else None)
-                            if previous_bar:
-                                # Get volume from bar
-                                if hasattr(previous_bar, 'volume'):
-                                    daily_volume = float(previous_bar.volume)
-                                elif isinstance(previous_bar, dict) and 'volume' in previous_bar:
-                                    daily_volume = float(
-                                        previous_bar['volume'])
-
-                            # Apply price, volume, and dollar-volume filters
-                            if current_price is not None and daily_volume is not None:
-                                max_volume = getattr(
-                                    globalConfig, 'MAX_VOLUME', None)
-                                min_dollar_volume = _cfg_number(
-                                    'MIN_DOLLAR_VOLUME')
-
-                                within_price_range = (
-                                    current_price >= globalConfig.MIN_PRICE and
-                                    current_price <= globalConfig.MAX_PRICE
-                                )
-                                within_volume_range = (
-                                    daily_volume >= globalConfig.MIN_VOLUME and
-                                    (max_volume is None or daily_volume <= max_volume)
-                                )
-                                within_dollar_volume = (
-                                    min_dollar_volume is None or
-                                    current_price * daily_volume >= min_dollar_volume
-                                )
-
-                                if within_price_range and within_volume_range and within_dollar_volume:
-                                    filtered_symbols.append(symbol)
-
-                except Exception as batch_error:
-                    logger.warning(
-                        "Error processing batch %d: %s", i//batch_size + 1, batch_error)
-                    # If snapshots fail, include all symbols in this batch (fallback)
-                    filtered_symbols.extend(batch)
-
-                # Rate limiting
-                time.sleep(self._rate_limit_delay)
-
-            max_volume = getattr(globalConfig, 'MAX_VOLUME', None)
-            min_dollar_volume = _cfg_number('MIN_DOLLAR_VOLUME')
-            logger.info(
-                "Universe filtering: %d/%d symbols passed ($%s - $%s, volume >= %s%s%s)",
-                len(filtered_symbols),
-                len(symbols),
-                globalConfig.MIN_PRICE,
-                globalConfig.MAX_PRICE,
-                f"{globalConfig.MIN_VOLUME:,}",
-                f", volume <= {max_volume:,}" if max_volume is not None else "",
-                f", dollar volume >= {min_dollar_volume:,.0f}" if min_dollar_volume is not None else ""
-            )
-            return filtered_symbols
-
-        except Exception as e:
-            logger.error("Error in price filtering: %s", e)
-            # Return original list if filtering fails
-            return symbols
+    def _fetch_snapshots(self, batch: List[str]) -> Optional[Dict[str, Any]]:
+        """Snapshots by symbol, or None after ``SNAPSHOT_ATTEMPTS`` failures."""
+        client = self.historical_client
+        if client is None:
+            return None
+        request = StockSnapshotRequest(symbol_or_symbols=batch)
+        for attempt in range(1, SNAPSHOT_ATTEMPTS + 1):
+            try:
+                snapshots = client.get_stock_snapshot(request)
+                if isinstance(snapshots, dict):
+                    return snapshots
+                logger.warning("Snapshot response is a %s, not a dict",
+                               type(snapshots).__name__)
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                logger.warning("Snapshot batch failed (attempt %d of %d): %s",
+                               attempt, SNAPSHOT_ATTEMPTS, e)
+            time.sleep(attempt)
+        return None
 
     def get_current_snapshot(self, symbol: str) -> Optional[Dict[str, Any]]:
         """
