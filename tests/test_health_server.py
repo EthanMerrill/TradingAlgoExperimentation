@@ -57,6 +57,16 @@ class TestHealthEndpoint(unittest.TestCase):
         no_storage = create_app(shared_state=None).test_client()
         self.assertFalse(no_storage.get('/health').get_json()['db_connected'])
 
+    def test_health_reports_the_mode_the_broker_client_uses(self):
+        """The dashboard badge must never say PAPER while trading live."""
+        for live in (True, False):
+            with patch('health_server.globalConfig.LIVE_TRADING', live), \
+                    patch.dict('os.environ', {'PAPER_TRADE': 'true'}):
+                for state in (None, {'last_result': {'status': 'success'}}):
+                    app = create_app(storage_backend=None, shared_state=state)
+                    data = app.test_client().get('/health').get_json()
+                    self.assertIs(data['paper_trade'], not live)
+
     def test_health_no_auth_required(self):
         """GET /health should work without any Authorization header."""
         resp = self.client.get('/health')

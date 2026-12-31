@@ -34,6 +34,7 @@ _ENV_TO_CLEAR = (
     'ALPACA_LIVE_KEY', 'ALPACA_LIVE_SECRET',
     'DATABASE_URL', 'KEEP_ALIVE', 'HEALTH_PORT', 'SCHEDULE_TIME',
     'TRADING_HALTED', 'ALERT_URL', 'ALERT_HEARTBEAT_URL',
+    'LIVE_TRADING', 'PAPER_TRADE',
 )
 
 # config.py builds its singleton at import time, so this must happen before

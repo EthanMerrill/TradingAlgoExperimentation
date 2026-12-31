@@ -100,11 +100,19 @@ export ALERT_URL=            # Slack/Discord webhook or ntfy topic
 export ALERT_HEARTBEAT_URL=  # outside monitor to ping while healthy
 ```
 
-| Environment | Key Variable | Secret Variable |
+### Paper or live
+
+`LIVE_TRADING` is the only switch between paper and real money. Unset or
+`false` means paper. `true` trades real money, and the app refuses to start with
+it unless `ENVIRONMENT=prod`. The API keys, the Alpaca endpoint, the logs,
+`/health` and the dashboard badge all follow it. It is read at startup.
+
+| Account | Key Variable | Secret Variable |
 |-------------|-------------|-----------------|
 | `dev` | `ALPACA_DEV_PAPER_KEY` | `ALPACA_DEV_PAPER_SECRET` |
 | `qa` | `ALPACA_QA_PAPER_KEY` | `ALPACA_QA_PAPER_SECRET` |
-| `prod` | `ALPACA_LIVE_KEY` | `ALPACA_LIVE_SECRET` |
+| `prod`, paper | `ALPACA_QA_PAPER_KEY` | `ALPACA_QA_PAPER_SECRET` |
+| `prod`, `LIVE_TRADING=true` | `ALPACA_LIVE_KEY` | `ALPACA_LIVE_SECRET` |
 
 ---
 
@@ -122,7 +130,6 @@ python main.py
 | `--dry-run` | Analysis only — no orders placed |
 | `--test-mode` | Limited stock universe for fast validation |
 | `--force-backtest` | Force new backtests (ignore 24h cache) |
-| `--paper-trading` | Explicitly enable paper trading mode |
 | `--log-level DEBUG` | Verbose logging |
 
 ```bash
@@ -406,7 +413,6 @@ All parameters live in `config/{dev,qa,prod}.json`:
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `paper_trade` | `true` | Use paper trading account |
 | `max_positions` | 10 | Maximum total positions |
 | `max_new_positions` | 2 | Max new positions per day |
 | `position_size_pct` | 0.1 | Position size as % of equity |

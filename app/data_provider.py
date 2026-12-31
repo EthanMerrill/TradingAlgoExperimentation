@@ -205,7 +205,7 @@ class DataProvider:
             self._trading_client = TradingClient(
                 api_key=alpaca_config['api_key'],
                 secret_key=alpaca_config['secret_key'],
-                paper=globalConfig.PAPER_TRADE,
+                paper=not globalConfig.LIVE_TRADING,
             )
         except Exception as e:
             logger.error("Failed to initialize Alpaca clients: %s", e)

@@ -28,7 +28,7 @@ class TestConfig(unittest.TestCase):
         env_vars_to_clear = [
             'ENVIRONMENT', 'ALPACA_DEV_PAPER_KEY', 'ALPACA_DEV_PAPER_SECRET',
             'ALPACA_QA_PAPER_KEY', 'ALPACA_QA_PAPER_SECRET',
-            'ALPACA_LIVE_KEY', 'ALPACA_LIVE_SECRET'
+            'ALPACA_LIVE_KEY', 'ALPACA_LIVE_SECRET', 'LIVE_TRADING',
         ]
         for var in env_vars_to_clear:
             os.environ.pop(var, None)
@@ -157,12 +157,13 @@ class TestConfig(unittest.TestCase):
     @patch('config.load_dotenv')
     @patch.dict(os.environ, {
         'ENVIRONMENT': 'prod',
+        'LIVE_TRADING': 'true',
         'ALPACA_LIVE_KEY': 'live_key',
         'ALPACA_LIVE_SECRET': 'live_secret',
         'ALPACA_QA_PAPER_KEY': 'qa_key',
         'ALPACA_QA_PAPER_SECRET': 'qa_secret'
     })
-    @patch('builtins.open', mock_open(read_data='{"trading": {"paper_trade": false}}'))
+    @patch('builtins.open', mock_open(read_data='{}'))
     def test_get_alpaca_config_prod(self, _mock_dotenv):
         """Test getting Alpaca configuration for prod environment with live trading."""
         from config import Config
@@ -183,7 +184,7 @@ class TestConfig(unittest.TestCase):
         'ALPACA_QA_PAPER_KEY': 'qa_paper_key',
         'ALPACA_QA_PAPER_SECRET': 'qa_paper_secret'
     })
-    @patch('builtins.open', mock_open(read_data='{"trading": {"paper_trade": true}}'))
+    @patch('builtins.open', mock_open(read_data='{}'))
     def test_get_alpaca_config_prod_paper(self, _mock_dotenv):
         """Test getting Alpaca configuration for prod environment with paper trading."""
         from config import Config

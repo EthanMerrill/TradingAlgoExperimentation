@@ -23,6 +23,8 @@ import pandas as pd
 from flask import Flask, jsonify, request, send_from_directory
 from waitress import serve
 
+from config import globalConfig
+
 logger = logging.getLogger(__name__)
 
 # Resolve the frontend directory relative to this file (app/ → ../frontend/)
@@ -416,8 +418,7 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
     def health():
         result = shared_state.get('last_result') if shared_state else None
         env = os.getenv('ENVIRONMENT', 'dev')
-        paper = os.getenv('PAPER_TRADE', 'true').lower() in (
-            'true', '1', 'yes')
+        paper = not globalConfig.LIVE_TRADING
 
         cycle_running = shared_state.get(
             'cycle_running', False) if shared_state else False

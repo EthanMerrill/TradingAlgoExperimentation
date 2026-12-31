@@ -131,7 +131,7 @@ class TradingAlgorithm:
         logger.info("🚀" * 20)
         logger.info("📅 Session Date: %s",
                     datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
-        logger.info("💼 Paper Trading: %s", globalConfig.PAPER_TRADE)
+        logger.info("💼 Live Trading: %s", globalConfig.LIVE_TRADING)
         logger.info("🔄 Force Backtest: %s", force_backtest)
         logger.info("🔍 Dry Run Mode: %s", dry_run)
         logger.info("🧪 Test Mode: %s", test_mode)
@@ -581,8 +581,6 @@ async def main() -> Dict[str, Any]:
     parser = argparse.ArgumentParser(description='Trading Algorithm')
     parser.add_argument('--force-backtest', action='store_true',
                         help='Force running new backtests')
-    parser.add_argument('--paper-trading', action='store_true',
-                        help='Enable paper trading mode')
     parser.add_argument('--log-level', default='INFO',
                         choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'],
                         help='Set logging level')
@@ -596,13 +594,9 @@ async def main() -> Dict[str, Any]:
     # Setup logging
     setup_logging(args.log_level)
 
-    # Override globalConfig if needed
-    if args.paper_trading:
-        globalConfig.PAPER_TRADE = True
-
     logger.info("=" * 50)
     logger.info("Trading Algorithm Starting")
-    logger.info("Paper Trading: %s", globalConfig.PAPER_TRADE)
+    logger.info("Live Trading: %s", globalConfig.LIVE_TRADING)
     logger.info("Dry Run: %s", args.dry_run)
     logger.info("Test Mode: %s", args.test_mode)
     logger.info("=" * 50)

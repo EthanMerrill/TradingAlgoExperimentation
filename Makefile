@@ -58,7 +58,7 @@ docker-build:
 	docker build -t trading-algo .
 
 docker-run:
-	docker run --rm -it -e PAPER_TRADE=True trading-algo
+	docker run --rm -it trading-algo
 
 .PHONY: portfolio-backtest
 portfolio-backtest:
