@@ -575,6 +575,35 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
             })
         return jsonify({'strategies': list(strategies.values())})
 
+    # ---------- /api/evaluation (auth required, read-only) ----------
+    # Weekly live-vs-expected verdicts and recommended weights, newest week
+    # first.  Only reads what the trading cycle stored; computes nothing.
+
+    @app.route('/api/evaluation')
+    @_auth_required
+    def api_evaluation():
+        if storage_backend is None:
+            return jsonify({'error': 'Storage backend not available'}), 503
+        try:
+            weeks = max(1, min(int(request.args.get('weeks', 12)), 104))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'Invalid weeks'}), 400
+        try:
+            rows = storage_backend.load_strategy_evaluations(weeks=weeks)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            logger.error("Error loading strategy evaluations: %s", e)
+            rows = None
+        if rows is None:
+            return jsonify({'error': 'Failed to load strategy evaluations'}), 500
+
+        history: dict[str, list] = {}
+        for row in rows:
+            history.setdefault(row['iso_week'], []).append(_json_safe(row))
+        return jsonify({'weeks': [
+            {'iso_week': week, 'mode': entries[0].get('mode'),
+             'strategies': entries}
+            for week, entries in history.items()]})
+
     # ---------- /api/runs (auth required) ----------
     # Backs the dashboard "Run Activity → Run history" view: every persisted
     # session (one row per cycle in the session_metadata table), newest first.
