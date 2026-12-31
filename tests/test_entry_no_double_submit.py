@@ -77,6 +77,21 @@ def test_exit_whose_submit_reply_was_lost_is_followed(engine):
         "AAPL", exit_price=101.0)
 
 
+def test_lost_reply_is_found_even_if_the_first_lookup_fails_too(engine):
+    broker = engine.trading_client = LostReplyBroker()
+    engine.LOST_SUBMIT_LOOKUP_DELAYS = (0,)
+    lookup, failures = broker.get_order_by_client_id, [ConnectionError("down")]
+
+    def flaky(coid):
+        if coid in broker.orders and failures:
+            raise failures.pop()
+        return lookup(coid)
+    broker.get_order_by_client_id = flaky
+    with patch.object(engine, "place_oco_close_order", return_value=True):
+        assert engine.place_buy_order(opp(), 5)
+    assert len(broker.orders) == 1
+
+
 def test_real_rejection_still_fails(engine):
     engine.trading_client = Mock()
     engine.trading_client.submit_order.side_effect = RuntimeError("rejected")

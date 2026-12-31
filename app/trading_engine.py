@@ -2184,6 +2184,9 @@ class TradingEngine:
                 "Error placing market %s order for %s: %s", action, symbol, e)
             return None
 
+    # Waits before looking again for an order whose submit got no answer.
+    LOST_SUBMIT_LOOKUP_DELAYS = (1.0, 2.0, 4.0)
+
     def _submit_order(self, request: Any) -> Any:
         """Submit once; if the call fails, check whether the broker has it.
 
@@ -2197,6 +2200,13 @@ class TradingEngine:
         except Exception as e:  # pylint: disable=broad-exception-caught
             wanted = getattr(request, 'client_order_id', None)
             order = self._get_broker_order_by_client_id(wanted)
+            if wanted and isinstance(e, OSError):
+                # No answer at all: the lookup can fail for the same reason.
+                for delay in self.LOST_SUBMIT_LOOKUP_DELAYS:
+                    if order is not None:
+                        break
+                    time.sleep(delay)
+                    order = self._get_broker_order_by_client_id(wanted)
             if order is None or getattr(
                     order, 'client_order_id', None) != wanted:
                 raise
