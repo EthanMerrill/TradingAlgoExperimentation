@@ -43,6 +43,7 @@ from evaluation.metrics import (  # noqa: E402
     max_drawdown, pbo_cscv, sharpe)
 from quant import policies, signals  # noqa: E402
 from quant.simulator import SimResult, simulate  # noqa: E402
+from research.strategy_library import CASH, etf_library, shuffled, stock_library  # noqa: E402
 from strategies.momentum_rank_signal import backtest_scores, rule_positions  # noqa: E402
 
 logger = logging.getLogger("strategy_lab")
@@ -56,7 +57,6 @@ BLENDS = {
     "mix_rotation75_live20_25": {"etf_rotation": 0.75, "live_sharpe_top20_W": 0.25},
     "mix_rotation50_live20_50": {"etf_rotation": 0.50, "live_sharpe_top20_W": 0.50},
 }
-CASH = "BIL"
 SECTORS = ["XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY"]
 
 
@@ -117,14 +117,6 @@ def null_comparison(books: List[pd.Series], null: List[pd.Series], part: slice) 
 # Variants: name -> function(offset, shuffle seed) -> target table
 # ---------------------------------------------------------------------------
 
-def shuffled(score: pd.DataFrame, seed: Optional[int]) -> pd.DataFrame:
-    """Give each stock another stock's score history (None = leave as is)."""
-    if seed is None:
-        return score
-    order = np.random.default_rng(seed).permutation(score.shape[1])
-    return pd.DataFrame(score.to_numpy()[:, order], index=score.index, columns=score.columns)
-
-
 def stock_variants(panel: Dict[str, pd.DataFrame], start: int) -> Dict[str, Dict[str, Any]]:
     """Cross-sectional stock rules on a point-in-time universe."""
     close, member = panel["close"], panel["member"]
@@ -177,6 +169,7 @@ def stock_variants(panel: Dict[str, pd.DataFrame], start: int) -> Dict[str, Dict
     variants["dip_rsi2_10slots"] = {"build": dip(False, 10), "offsets": [0], "band": 0, "null": True}
     variants["dip_rsi2_10slots_spy200"] = {"build": dip(True, 10), "offsets": [0], "band": 0, "null": True}
     variants["dip_rsi2_20slots_spy200"] = {"build": dip(True, 20), "offsets": [0], "band": 0, "null": True}
+    variants.update(stock_library(panel, start))
     return variants
 
 
@@ -224,6 +217,7 @@ def etf_variants(panel: Dict[str, pd.DataFrame], start: int) -> Dict[str, Dict[s
         table.iloc[start, table.columns.get_loc("SPY")] = on.iloc[start]
         return table
     variants["spy_200dma"] = {"build": spy_trend, "offsets": [0], "band": 0}
+    variants.update(etf_library(panel, start, [a for a in ASSET_CLASSES if a in close], SECTORS))
     return variants
 
 
@@ -347,6 +341,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     report["overfitting"] = overfitting(returns.sub(cash.reindex(returns.index), axis=0))
     report["correlation"] = returns.corr().round(2).to_dict()
     returns.to_csv(os.path.join(a.out, "daily_returns.csv"))
+    cash.rename(CASH).to_csv(os.path.join(a.out, "cash.csv"))
     with open(os.path.join(a.out, "report.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=1)
     logger.info("Wrote %s", a.out)

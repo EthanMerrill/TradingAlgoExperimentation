@@ -6,8 +6,9 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import pandas as pd
 
-from evaluation import allocator, health, performance
+from evaluation import allocator, health, history, performance
 from evaluation.settings import EvaluationSettings
+from quant.allocation import RULES
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,10 @@ def _run(storage: Any, config: Any, as_of: date) -> Dict[str, Any]:
     returns = pd.DataFrame({
         name: frame.loc[frame["single_session"], "ret"]
         for name, frame in daily.items()})
+    modelled, problems = history.load_history(settings.history_path)
+    issues = issues + problems
+    track = history.spliced_returns(returns, modelled)
+    track = track[track.index < pd.Timestamp(cutoff)]
     active = settings.mode == "active"
     earlier = [r for r in stored if str(r.get("iso_week")) < week]
     latest = max((str(r["iso_week"]) for r in earlier), default=None)
@@ -96,15 +101,33 @@ def _run(storage: Any, config: Any, as_of: date) -> Dict[str, Any]:
         "applied_weight" if active else "recommended_weight")
     weights = allocator.recommend_weights(
         base, {n: r.multiplier for n, r in reports.items()}, previous,
-        returns, settings)
+        track, settings)
 
     rows = [_row(week, cutoff, settings, report, expectations.get(name),
                  base[name], weights[name], returns[name].dropna(), issues)
             for name, report in reports.items()]
+    _add_allocation_details(rows, base, track)
     persisted = storage.save_strategy_evaluations(rows) is True
     _log(rows, issues, persisted)
     return {**result, "status": "computed", "strategies": rows,
             "issues": issues, "persisted": persisted}
+
+
+def _add_allocation_details(rows: List[Dict[str, Any]], base: Mapping[str, float],
+                            track: pd.DataFrame) -> None:
+    """Record each strategy's score and what every allocation rule would do.
+
+    Rules that are not in use are recorded too: after some months this is a
+    record of their results that no backtest could have been fitted to.
+    """
+    score = history.scores(track)
+    candidates = {rule: allocator.rule_weights(rule, base, track) for rule in RULES}
+    for row in rows:
+        name = row["strategy_name"]
+        row["details"]["score"] = score.get(name)
+        row["details"]["n_track_days"] = int(track[name].notna().sum())
+        row["details"]["rule_weights"] = {
+            rule: round(weights[name], 4) for rule, weights in candidates.items()}
 
 
 def _open_returns(storage: Any) -> Dict[str, List[float]]:

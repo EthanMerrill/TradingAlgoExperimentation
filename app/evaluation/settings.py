@@ -9,12 +9,15 @@ import os
 from dataclasses import dataclass, field, fields
 from typing import Any, Dict, Mapping, Tuple
 
+from quant.allocation import RULES
+
 logger = logging.getLogger(__name__)
 
 MODES = ("off", "shadow", "active")
 _DEFAULT_EXPECTATIONS = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "config", "strategy_expectations.json")
+_DEFAULT_HISTORY = os.path.join(os.path.dirname(_DEFAULT_EXPECTATIONS), "strategy_history.csv")
 
 # Allowed (low, high) range of every numeric setting.
 _RANGES: Dict[str, Tuple[float, float]] = {
@@ -31,7 +34,6 @@ _RANGES: Dict[str, Tuple[float, float]] = {
     "multiplier_floor": (0.0, 1.0),
     "drawdown_tolerance": (1.0, 10.0),
     "max_weekly_change": (0.0, 0.5),
-    "risk_tilt": (0.0, 1.0),
 }
 
 
@@ -58,7 +60,9 @@ class EvaluationSettings:  # pylint: disable=too-many-instance-attributes
 
     # -- allocator --
     max_weekly_change: float = 0.2  # relative change of a weight per week
-    risk_tilt: float = 0.5          # largest pull toward equal risk (0 = off)
+    # Which of ``quant.allocation.RULES`` moves capital between strategies.
+    allocation_rule: str = "fixed"
+    history_path: str = _DEFAULT_HISTORY  # backtest returns before live ones exist
     # {strategy: {"min": w, "max": w}}; default min = floor x base, max = base
     limits: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
 
@@ -82,7 +86,9 @@ class EvaluationSettings:  # pylint: disable=too-many-instance-attributes
 def _valid(key: str, value: Any) -> bool:
     if key == "mode":
         return value in MODES
-    if key == "expectations_path":
+    if key == "allocation_rule":
+        return value in RULES
+    if key in ("expectations_path", "history_path"):
         return isinstance(value, str) and bool(value)
     if key == "limits":
         return isinstance(value, dict) and all(

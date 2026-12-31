@@ -709,6 +709,7 @@ function renderEvaluation(panel, week) {
     const rows = week.strategies.map(function (s) {
         const status = EVAL_STATUS[s.status] || { label: s.status, cls: 'muted' };
         const info = strategyInfo(s.strategy_name);
+        const details = s.details || {};
         const cells = [
             escapeHtml(info ? info.label : s.strategy_name),
             '<span class="status-badge ' + status.cls + '" title="' +
@@ -716,6 +717,7 @@ function renderEvaluation(panel, week) {
             s.n_trades + (s.n_excluded ? ' (+' + s.n_excluded + ' excluded)' : ''),
             evalPct(s.win_rate, 0) + ' / ' + evalPct(s.expected_win_rate, 0),
             evalPct(s.mean_return, 2) + ' / ' + evalPct(s.expected_mean_return, 2),
+            details.score == null ? '—' : Number(details.score).toFixed(2),
             evalPct(s.base_weight, 1),
             evalPct(s.recommended_weight, 1),
             evalPct(s.applied_weight, 1),
@@ -723,7 +725,7 @@ function renderEvaluation(panel, week) {
         return '<tr><td>' + cells.join('</td><td>') + '</td></tr>';
     });
     const heads = ['Strategy', 'Status', 'Trades', 'Win rate (live / expected)',
-        'Avg trade (live / expected)', 'Base weight', 'Recommended', 'Applied'];
+        'Avg trade (live / expected)', 'Score (1y Sharpe, shrunk)', 'Base weight', 'Recommended', 'Applied'];
     panel.innerHTML = '<table class="eval-table"><thead><tr><th>' +
         heads.join('</th><th>') + '</th></tr></thead><tbody>' +
         rows.join('') + '</tbody></table>';
