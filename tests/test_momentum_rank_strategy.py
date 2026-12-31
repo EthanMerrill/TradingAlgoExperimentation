@@ -266,7 +266,7 @@ class TestWorkerRebalance(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         # The worker passes naive local times; the container runs in Eastern.
-        pin_timezone(self, "US/Eastern")
+        pin_timezone(self, "America/New_York")
         self.now = datetime(2026, 11, 16, 9, 31)
 
     def test_retries_until_plan_then_runs_once(self):

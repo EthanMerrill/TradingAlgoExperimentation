@@ -178,7 +178,7 @@ class TestUtcNow(unittest.TestCase):
 
     def test_differs_from_naive_local_now(self):
         """Sanity: the helper must not be a naive local timestamp."""
-        with process_timezone("US/Eastern"):
+        with process_timezone("America/New_York"):
             # As a naive wall clock the UTC value is hours ahead of local.
             offset = utc_now().replace(tzinfo=None) - datetime.now()
         self.assertGreater(offset, timedelta(hours=3))

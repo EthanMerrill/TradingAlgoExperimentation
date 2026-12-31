@@ -59,7 +59,7 @@ class TestDailyScheduler(unittest.TestCase):
     def test_fires_once_a_day_on_any_host_timezone(self):
         """SCHEDULE_TIME is documented as Eastern, but was compared with the
         host's local clock."""
-        for zone in ("UTC", "US/Eastern", "Asia/Tokyo"):
+        for zone in ("UTC", "America/New_York", "Asia/Tokyo"):
             with self.subTest(zone=zone), process_timezone(zone):
                 self.assertEqual(
                     _scheduled_runs("20:00", _et(2026, 9, 1, 12, 0),
@@ -69,7 +69,7 @@ class TestDailyScheduler(unittest.TestCase):
     def test_daylight_saving_changes_neither_shift_nor_repeat_a_run(self):
         """Naive arithmetic fired an hour early *and* again on time when the
         clocks went back, and an hour late when they went forward."""
-        with process_timezone("US/Eastern"):
+        with process_timezone("America/New_York"):
             self.assertEqual(
                 _scheduled_runs("20:00", _et(2026, 10, 31, 21, 0),
                                 _et(2026, 11, 2, 12, 0)), ['11-01 20:00'])

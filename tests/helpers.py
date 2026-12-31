@@ -10,6 +10,8 @@ def process_timezone(name: str):
 
     Naive datetimes mean "process-local time" in this codebase, so any test
     that passes one must pin the zone instead of inheriting the machine's.
+    Use canonical names (``America/New_York``): the C library silently falls
+    back to UTC for aliases such as ``US/Eastern`` that a host may not ship.
     """
     previous = os.environ.get('TZ')
     os.environ['TZ'] = name
