@@ -69,7 +69,7 @@ class TestNoLookahead:
     @pytest.mark.parametrize("fn", [
         signals.momentum, signals.risk_adjusted_momentum, signals.realized_vol,
         signals.rsi, lambda c: signals.sma(c, 50),
-        lambda c: policies.weight_targets(c, range(210, 399, 5)),
+        lambda c: policies.weight_targets(c, range(252, 399, 5), policies.trend_weights),
         lambda c: policies.rank_targets(
             signals.momentum(c), c.notna(), range(0, 399, 5), policies.RankRule(2, 3)),
     ])
@@ -92,6 +92,22 @@ class TestPolicies:
         close = table(np.column_stack([up, down]) + noise, start="2022-01-03")
         w = policies.trend_weights(close, max_weight=0.4)
         assert w["B"] == 0 and 0 < w["A"] <= 0.4
+
+    def test_dual_momentum_leaves_slots_empty_when_assets_fall(self):
+        t = np.arange(300.0)
+        close = table(np.column_stack([100 + t, 500 - t, 100 + 2 * t]), cols="ABC")
+        w = policies.dual_momentum_weights(close, top=3)
+        assert w["B"] == 0 and w["A"] == w["C"] == pytest.approx(1 / 3)
+        assert policies.park_cash(w, "BIL")["BIL"] == pytest.approx(1 / 3)
+
+    def test_rotation_is_the_average_of_its_two_rules(self):
+        close = random_prices()
+        names = list(close.columns)
+        w = policies.rotation_weights(close, names, names[:4])
+        expected = 0.5 * policies.trend_weights(close) + 0.5 * policies.dual_momentum_weights(
+            close[names[:4]]).reindex(names, fill_value=0)
+        pd.testing.assert_series_equal(w, expected, check_names=False)
+        assert w.sum() <= 1 + 1e-9
 
     def test_vol_target_only_reduces(self):
         close = random_prices(seed=3)

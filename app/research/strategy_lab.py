@@ -15,6 +15,8 @@ Protocol (fixed before any result was seen)
   of holdings and exposure alike and removes only the information.
 * Rebalance-day luck: each periodic rule runs on several decision days; the
   headline is the average book across them, the spread is reported.
+* Sharpe ratios and alphas are measured above the T-bill return (BIL). ETF
+  rules hold BIL with uninvested money; stock rules earn nothing on it.
 * Decide at the close, trade at the next open. Costs per side: 5 bps headline,
   10 and 20 bps as stress.
 
@@ -48,6 +50,13 @@ SPLIT = pd.Timestamp("2022-01-01")
 WARMUP = 273
 ASSET_CLASSES = ["SPY", "QQQ", "IWM", "EFA", "EEM", "VNQ", "TLT", "IEF", "LQD", "HYG", "GLD", "DBC"]
 DUAL_CORE = ["SPY", "QQQ", "IWM", "EFA", "EEM", "VNQ", "TLT", "GLD", "DBC"]
+# Whole-account mixes of the daily returns above, declared before the second run.
+BLENDS = {
+    "mix_rotation75_live5_25": {"etf_rotation": 0.75, "live_sharpe_top5_W": 0.25},
+    "mix_rotation75_live20_25": {"etf_rotation": 0.75, "live_sharpe_top20_W": 0.25},
+    "mix_rotation50_live20_50": {"etf_rotation": 0.50, "live_sharpe_top20_W": 0.50},
+}
+CASH = "BIL"
 SECTORS = ["XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY"]
 
 
@@ -71,12 +80,13 @@ def alpha_beta(returns: pd.Series, bench: pd.Series, lags: int = 5) -> Dict[str,
     return {"alpha": float(coef[0] * 252), "beta": float(coef[1]), "alpha_t": float(coef[0] / se)}
 
 
-def describe(returns: pd.Series, bench: pd.Series) -> Dict[str, float]:
-    """Headline statistics of a daily return series."""
+def describe(returns: pd.Series, bench: pd.Series, cash: pd.Series) -> Dict[str, float]:
+    """Headline statistics; Sharpe, alpha and beta are measured above cash."""
     r = returns.dropna()
-    out = {"cagr": annualised_return(r), "vol": annualised_vol(r), "sharpe": sharpe(r),
+    over = r - cash.reindex(r.index)
+    out = {"cagr": annualised_return(r), "vol": annualised_vol(r), "sharpe": sharpe(over),
            "max_dd": max_drawdown(equity_curve(r))}
-    out.update(alpha_beta(r, bench))
+    out.update(alpha_beta(over, bench - cash.reindex(bench.index)))
     return {k: round(float(v), 4) for k, v in out.items()}
 
 
@@ -179,31 +189,25 @@ def etf_variants(panel: Dict[str, pd.DataFrame], start: int) -> Dict[str, Dict[s
     def widen(table: pd.DataFrame) -> pd.DataFrame:
         return table.reindex(columns=close.columns)
 
-    def trend(name: str, assets: List[str], **params):
-        subset = close[[a for a in assets if a in close]]
+    def monthly(name: str, assets: List[str], rule: Callable[[pd.DataFrame], pd.Series]):
+        """``rule`` maps recent closes of ``assets`` to weights; the rest goes to T-bills."""
+        assets = [x for x in assets if x in close]
 
-        def build(offset: int, _seed: Optional[int]) -> pd.DataFrame:
+        def build(offset: int, seed: Optional[int]) -> pd.DataFrame:
+            source = close[assets]
+            if seed is not None:  # the rule reads another asset's prices
+                source = shuffled(source, seed)
             return widen(policies.weight_targets(
-                subset, policies.rebalance_days(index, "M", offset), start, **params))
-        variants[name] = {"build": build, "offsets": range(0, 20, 4), "band": 0.1}
+                source.assign(**{CASH: np.nan}), policies.rebalance_days(index, "M", offset),
+                lambda c: policies.park_cash(rule(c[assets]), CASH), start=start))
+        variants[name] = {"build": build, "offsets": range(0, 20, 4), "band": 0.2, "null": True}
 
-    trend("trend_asset_classes", ASSET_CLASSES, max_weight=0.25)
-    trend("trend_asset_classes_vt8", ASSET_CLASSES, max_weight=0.25, vol_target=0.08)
-    trend("trend_sectors", SECTORS, max_weight=0.25)
-
-    def dual(name: str, assets: List[str], top: int):
-        subset = close[[a for a in assets if a in close]]
-        speed = sum(subset / subset.shift(k) - 1 for k in (63, 126, 252)) / 3
-        # Absolute momentum: only names with a positive average return qualify.
-        rule = policies.RankRule(top, top)
-
-        def build(offset: int, _seed: Optional[int]) -> pd.DataFrame:
-            return widen(policies.rank_targets(
-                speed, speed > 0, policies.rebalance_days(index, "M", offset), rule, start))
-        variants[name] = {"build": build, "offsets": range(0, 20, 4), "band": 0.1}
-
-    dual("dual_momentum_top3", DUAL_CORE, 3)
-    dual("sector_momentum_top3", SECTORS, 3)
+    monthly("trend_asset_classes", ASSET_CLASSES, policies.trend_weights)
+    monthly("trend_sectors", SECTORS, policies.trend_weights)
+    monthly("dual_momentum_top3", DUAL_CORE, policies.dual_momentum_weights)
+    monthly("sector_momentum_top3", SECTORS, policies.dual_momentum_weights)
+    monthly("etf_rotation", ASSET_CLASSES,
+            lambda c: policies.rotation_weights(c, c.columns, [x for x in DUAL_CORE if x in c]))
 
     core = close[["SPY", "QQQ"]]
     rsi2 = signals.rsi(core, 2)
@@ -252,41 +256,57 @@ def _run(job) -> Dict[str, Any]:
                      band=spec["band"], start=_STATE["start"]) for o in offsets]
     book = pd.concat([s.returns for s in sims], axis=1).mean(axis=1)
     return {"name": name, "seed": seed, "cost": cost, "returns": book, "books": [s.returns for s in sims],
-            "offset_sharpes": [sharpe(s.returns) for s in sims],
             "turnover": float(np.mean([s.turnover for s in sims])),
             "exposure": float(np.mean([s.exposure for s in sims])), "trades": trade_stats(sims)}
 
 
-def run_panel(path: str, kind: str, nulls: int, workers: int, start_date: Optional[str]) -> Dict[str, Any]:
+PERIODS = {"full": slice(None), "design": slice(None, SPLIT - pd.Timedelta(days=1)),
+           "holdout": slice(SPLIT, None)}
+
+
+def summarize(returns: pd.Series, spy: pd.Series, cash: pd.Series) -> Dict[str, Any]:
+    """Statistics by period and year of one daily return series."""
+    row: Dict[str, Any] = {p: describe(returns[s], spy, cash) for p, s in PERIODS.items()
+                           if len(returns[s]) > 60}
+    row["by_year"] = {str(y): round(annualised_return(g, periods=len(g)), 3)
+                      for y, g in returns.groupby(returns.index.year)}
+    row["sharpe_ci90"] = [round(v, 2) for v in bootstrap_sharpe_ci(
+        returns - cash.reindex(returns.index), confidence=0.90)]
+    return row
+
+
+def run_panel(path: str, kind: str, nulls: int, workers: int, start_date: Optional[str],
+              cash: pd.Series) -> Dict[str, Any]:
     """Run every variant on one panel; returns summaries and daily returns."""
     _load(path, kind, start_date)
     names = list(_STATE["variants"])
     jobs = [(n, None, c) for n in names for c in (5.0, 10.0, 20.0)]
     jobs += [(n, s, 5.0) for n in names if _STATE["variants"][n].get("null") for s in range(nulls)]
     with ProcessPoolExecutor(workers, initializer=_load, initargs=(path, kind, start_date)) as pool:
-        done = list(pool.map(_run, jobs))
+        done = list(pool.map(_run, jobs, chunksize=4))
     spy = signals.daily_returns(_STATE["panel"]["close"][["SPY"]])["SPY"].iloc[_STATE["start"] + 1:]
-    main = {d["name"]: d for d in done if d["seed"] is None and d["cost"] == 5.0}
-    out: Dict[str, Any] = {"SPY": {"full": describe(spy, spy), "design": describe(spy[:SPLIT], spy),
-                                   "holdout": describe(spy[SPLIT:], spy)}}
-    for name, d in main.items():
-        r = d["returns"]
-        row = {"full": describe(r, spy), "design": describe(r[:SPLIT], spy), "holdout": describe(r[SPLIT:], spy),
-               "by_year": {str(y): round(annualised_return(g, periods=len(g)), 3) for y, g in r.groupby(r.index.year)},
-               "turnover": round(d["turnover"], 2), "exposure": round(d["exposure"], 3), "trades": d["trades"],
-               "decision_day_sharpes": [round(s, 2) for s in d["offset_sharpes"]],
-               "sharpe_ci90": [round(v, 2) for v in bootstrap_sharpe_ci(r, confidence=0.90)],
-               "sharpe_by_cost": {str(c): round(sharpe(next(x["returns"] for x in done if x["name"] == name
-                                                            and x["seed"] is None and x["cost"] == c)), 2)
-                                  for c in (5.0, 10.0, 20.0)}}
-        null = [x["returns"] for x in done if x["name"] == name and x["seed"] is not None]
-        if null:
-            for label, part in (("full", slice(None)), ("design", slice(None, SPLIT)), ("holdout", slice(SPLIT, None))):
-                compared = null_comparison(d["books"], null, part)
-                row[f"null_pct_{label}"] = compared["pct"]
-                row[f"null_sharpe_{label}"] = compared["sharpe"]
+
+    def over(r: pd.Series) -> pd.Series:
+        return r - cash.reindex(r.index)
+
+    out: Dict[str, Any] = {"SPY": summarize(spy, spy, cash)}
+    returns: Dict[str, pd.Series] = {"SPY": spy}
+    for name in names:
+        runs = [d for d in done if d["name"] == name]
+        by_cost = {d["cost"]: d for d in runs if d["seed"] is None}
+        d = by_cost[5.0]
+        returns[name] = d["returns"]
+        row = summarize(d["returns"], spy, cash)
+        row.update({"turnover": round(d["turnover"], 2), "exposure": round(d["exposure"], 3),
+                    "trades": d["trades"],
+                    "decision_day_sharpes": [round(sharpe(over(b)), 2) for b in d["books"]],
+                    "sharpe_by_cost": {str(c): round(sharpe(over(x["returns"])), 2) for c, x in by_cost.items()}})
+        null = [over(x["returns"]) for x in runs if x["seed"] is not None]
+        for label, part in PERIODS.items() if null else ():
+            compared = null_comparison([over(b) for b in d["books"]], null, part)
+            row[f"null_pct_{label}"], row[f"null_sharpe_{label}"] = compared["pct"], compared["sharpe"]
         out[name] = row
-    return {"summary": out, "returns": pd.DataFrame({n: d["returns"] for n, d in main.items()}).assign(SPY=spy)}
+    return {"summary": out, "returns": pd.DataFrame(returns)}
 
 
 def overfitting(returns: pd.DataFrame) -> Dict[str, Any]:
@@ -301,7 +321,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     """Command line entry point."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--stocks", help="point-in-time stock panel (needs 'member')")
-    ap.add_argument("--etf", help="ETF panel")
+    ap.add_argument("--etf", required=True, help="ETF panel (also supplies the T-bill return)")
     ap.add_argument("--start", help="first decision date (default: after warm-up)")
     ap.add_argument("--nulls", type=int, default=100, help="shuffled-score runs per stock rule")
     ap.add_argument("--workers", type=int, default=4)
@@ -309,14 +329,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     os.makedirs(a.out, exist_ok=True)
-    report, frames = {}, []
+    bills = pd.read_pickle(a.etf)["close"][[CASH]].sort_index()
+    cash = signals.daily_returns(bills)[CASH].fillna(0.0)
+    report: Dict[str, Any] = {}
+    frames: List[pd.DataFrame] = []
     for kind, path in (("stocks", a.stocks), ("etf", a.etf)):
         if path:
-            res = run_panel(path, kind, a.nulls, a.workers, a.start)
+            res = run_panel(path, kind, a.nulls, a.workers, a.start, cash)
             report[kind] = res["summary"]
             frames.append(res["returns"] if not frames else res["returns"].drop(columns="SPY"))
-    returns = pd.concat(frames, axis=1)
-    report["overfitting"] = overfitting(returns)
+    returns = pd.concat(frames, axis=1).dropna()
+    report["blends"] = {}
+    for name, parts in BLENDS.items():
+        if set(parts) <= set(returns):
+            returns[name] = sum(w * returns[p] for p, w in parts.items())
+            report["blends"][name] = summarize(returns[name], returns["SPY"], cash)
+    report["overfitting"] = overfitting(returns.sub(cash.reindex(returns.index), axis=0))
     report["correlation"] = returns.corr().round(2).to_dict()
     returns.to_csv(os.path.join(a.out, "daily_returns.csv"))
     with open(os.path.join(a.out, "report.json"), "w", encoding="utf-8") as f:

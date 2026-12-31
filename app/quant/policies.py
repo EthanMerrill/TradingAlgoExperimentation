@@ -5,7 +5,7 @@ Target tables are (date x symbol) with these semantics, shared with
 w > 0 = hold ``w`` of equity. Row ``d`` is decided at the close of ``d``.
 """
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -64,6 +64,40 @@ def trend_weights(close: pd.DataFrame, sma_days: int = 200, vol_days: int = 63,
         if book_vol > vol_target:
             weights = weights * (vol_target / book_vol)
     return weights
+
+
+def dual_momentum_weights(close: pd.DataFrame, top: int = 3,
+                          lookbacks: Sequence[int] = (63, 126, 252)) -> pd.Series:
+    """Dual momentum at the last row of ``close`` (Antonacci 2014).
+
+    Relative: the ``top`` assets by their average 3, 6 and 12 month return,
+    1/top each. Absolute: only assets whose average return is positive
+    qualify, so in a broad decline slots stay empty.
+    """
+    last = close.iloc[-1]
+    speed = pd.concat([last / close.iloc[-1 - days] - 1.0 for days in lookbacks],
+                      axis=1).mean(axis=1, skipna=False)
+    chosen = speed[speed > 0].nlargest(top).index
+    return pd.Series(1.0 / top, index=chosen).reindex(close.columns, fill_value=0.0)
+
+
+def rotation_weights(close: pd.DataFrame, trend_assets: Sequence[str],
+                     momentum_assets: Sequence[str]) -> pd.Series:
+    """Half asset-class trend following, half dual momentum.
+
+    The two rules fail at different times and neither is clearly better, so
+    the split avoids having to pick one from the same history.
+    """
+    trend = trend_weights(close[list(trend_assets)])
+    fast = dual_momentum_weights(close[list(momentum_assets)])
+    return (0.5 * trend).add(0.5 * fast, fill_value=0.0)
+
+
+def park_cash(weights: pd.Series, cash_asset: str) -> pd.Series:
+    """Put the uninvested remainder in ``cash_asset`` (a T-bill fund)."""
+    out = weights.copy()
+    out[cash_asset] = out.get(cash_asset, 0.0) + max(0.0, 1.0 - float(weights.sum()))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -144,29 +178,12 @@ def slot_targets(entry_score: pd.DataFrame, exit_signal: pd.DataFrame, slots: in
     return pd.DataFrame(out, index=entry_score.index, columns=entry_score.columns)
 
 
-def weight_targets(close: pd.DataFrame, days: Iterable[int], start: int = 0,
-                   **params: Any) -> pd.DataFrame:
-    """Target table that applies :func:`trend_weights` on each decision day."""
+def weight_targets(close: pd.DataFrame, days: Iterable[int],
+                   rule: Callable[[pd.DataFrame], pd.Series], history: int = 253,
+                   start: int = 0) -> pd.DataFrame:
+    """Target table that applies ``rule`` to the last ``history`` rows on each decision day."""
     out = np.full(close.shape, np.nan, dtype=np.float32)
-    need = max(params.get("sma_days", 200), params.get("vol_days", 63)) + 1
     for i in days:
-        if i >= max(start, need):
-            out[i] = trend_weights(close.iloc[i - need:i + 1], **params).to_numpy()
+        if i >= max(start, history - 1):
+            out[i] = rule(close.iloc[i - history + 1:i + 1]).reindex(close.columns).to_numpy()
     return pd.DataFrame(out, index=close.index, columns=close.columns)
-
-
-def volatility_scale(returns: pd.Series, target: float, days: int = 126,
-                     floor: float = 0.0) -> pd.Series:
-    """Exposure in [floor, 1] that scales a return stream to ``target`` volatility.
-
-    Barroso and Santa-Clara (2015): momentum's own recent volatility predicts
-    its crashes. Capped at 1, so it only ever removes risk.
-    """
-    vol = returns.rolling(days, min_periods=days // 2).std() * np.sqrt(252)
-    return (target / vol).clip(lower=floor, upper=1.0).fillna(1.0)
-
-
-def split_name_weights(targets: pd.Series) -> Tuple[List[str], Dict[str, float]]:
-    """(names to exit, name -> weight) from one row of a target table."""
-    row = targets.dropna()
-    return list(row.index[row <= 0]), {s: float(w) for s, w in row[row > 0].items()}
