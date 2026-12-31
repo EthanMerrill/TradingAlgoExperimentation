@@ -12,7 +12,9 @@ fills every declared attribute, collects *all* invalid values into one
 import copy
 import math
 import re
+from datetime import date, datetime
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
+from zoneinfo import ZoneInfo
 
 # A validator returns an error message, or None when the value is fine.
 Validator = Callable[[Any], Optional[str]]
@@ -92,6 +94,16 @@ def clock_time(value: Any) -> Optional[str]:
         if isinstance(value, str) else None
     ok = match and int(match[1]) < 24 and int(match[2]) < 60
     return None if ok else "must be a 24-hour time such as '15:55'"
+
+
+def past_date(value: Any) -> Optional[str]:
+    """An ISO date that is not in the future (US/Eastern)."""
+    try:
+        day = date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return "must be a date such as '2026-12-30'"
+    today = datetime.now(ZoneInfo('America/New_York')).date()
+    return None if day <= today else "must not be in the future"
 
 
 def string_list(value: Any) -> Optional[str]:

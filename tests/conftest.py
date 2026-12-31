@@ -152,7 +152,10 @@ def _healthy_account_by_default(monkeypatch):
     silently queried the real paper account). Tests of the guard itself build
     a ``RiskGuard`` or patch ``trading_engine.data_provider`` explicitly.
     """
+    from config import globalConfig  # pylint: disable=import-outside-toplevel
     from data_provider import data_provider  # pylint: disable=import-outside-toplevel
+    # Sizes must not depend on the risk settings config/dev.json ships with.
+    monkeypatch.setattr(globalConfig, "DRAWDOWN_SELF_RECOVERY", False)
     monkeypatch.setattr(data_provider, "get_account_info", lambda: {
         'equity': 100_000.0,
         'last_equity': 100_000.0,

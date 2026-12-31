@@ -16,6 +16,8 @@
 		"max_short_long_ratio": 0.3,
 		"max_daily_loss_pct": 0.03,
 		"max_drawdown_halt_pct": 0.15,
+		"drawdown_baseline_date": "2026-12-30",
+		"drawdown_self_recovery": true,
 		"halted": false,
 		"intraday_exit_time": "15:55",
 		"intraday_exit_lead_minutes": 5

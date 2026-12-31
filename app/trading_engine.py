@@ -2962,6 +2962,7 @@ class TradingEngine:
         if stale_ids:
             storage.resolve_pending_signals(
                 stale_ids, 'expired', reason='stale')
+        live_signals = self._drop_disabled_strategies(live_signals, summary)
 
         flush_summary: Dict[str, Any] = {
             'timestamp': utc_now(),
@@ -3036,6 +3037,27 @@ class TradingEngine:
         summary['flushed'] = len(signals)
         logger.info("⏳ Queue flush complete: %s", summary)
         return summary
+
+    @staticmethod
+    def _drop_disabled_strategies(signals: List[Dict[str, Any]],
+                                  summary: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Expire entries queued by a strategy that has since been switched off."""
+        enabled = getattr(globalConfig, 'STRATEGIES_ENABLED', None)
+        if not isinstance(enabled, (list, tuple)):
+            return signals
+        keep = []
+        for sig in signals:
+            name = sig.get('strategy_name') or (
+                sig.get('opportunity') or {}).get('strategy_name')
+            if name is None or name in enabled:
+                keep.append(sig)
+                continue
+            storage.resolve_pending_signals(
+                [sig['id']], 'expired', reason='strategy_disabled')
+            summary['expired'] += 1
+            logger.warning("Dropping queued signal %s: strategy '%s' is no "
+                           "longer enabled", sig['symbol'], name)
+        return keep
 
     @staticmethod
     def _minutes_since_open(as_of: Optional[datetime] = None) -> Optional[float]:

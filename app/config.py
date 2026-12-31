@@ -26,6 +26,7 @@ from config_schema import (
     mapping,
     non_negative,
     optional,
+    past_date,
     positive,
     positive_count,
     positive_fraction,
@@ -119,6 +120,11 @@ class Config:
         'trading.max_daily_loss_pct', 0.03, fraction)
     MAX_DRAWDOWN_HALT_PCT: float = setting(
         'trading.max_drawdown_halt_pct', 0.15, fraction)
+    # Measure the drawdown only from equity recorded on or after this date (ET).
+    # Set it to restart the limit after a halt has been reviewed: the old high
+    # stays on record but no longer counts. null = the whole history.
+    DRAWDOWN_BASELINE_DATE: Optional[str] = setting(
+        'trading.drawdown_baseline_date', None, optional(past_date))
     # Drawdown control. With self-recovery off (default) a breach of the hard
     # limit halts entries until equity recovers or a person intervenes; on, it
     # halts for a cool-off and then resumes at the exposure floor.
