@@ -17,6 +17,8 @@ from alpaca.trading.requests import (GetOrdersRequest, LimitOrderRequest,
                                      MarketOrderRequest, StopLossRequest,
                                      TakeProfitRequest)
 from data_provider import data_provider
+from execution.sizing import (Candidate, SizingPolicy, allocate_entries,
+                              annualized_volatility, strategy_budgets)
 from indicators import TechnicalIndicators
 from risk import RiskGuard
 from storage import storage
@@ -183,7 +185,8 @@ class TradingEngine:
     # A watched (cancel-unsettled) entry older than this is logged at ERROR and
     # its cancel is re-attempted; it stays on the watch list.
     UNSETTLED_ENTRY_MAX_AGE_SECONDS = 30 * 60
-
+    # Calendar days of bars fetched to estimate volatility for sizing.
+    VOL_LOOKBACK_DAYS = 45
 
     def __init__(self):
         self.trading_client: Optional[TradingClient] = data_provider.trading_client
@@ -502,35 +505,47 @@ class TradingEngine:
         return self._identify_opportunities(backtest_results, "short")
 
     def _strategy_budgets(self, equity: float) -> Dict[str, float]:
-        """Return per-strategy capital budgets: ``strategy_name -> notional cap``.
+        """Per-strategy notional caps (see ``sizing.strategy_budgets``)."""
+        enabled = list(getattr(globalConfig, "STRATEGIES_ENABLED", None)
+                       or ["rsi_mean_reversion"])
+        allocation = getattr(globalConfig, "STRATEGY_ALLOCATION", None) or {}
+        return strategy_budgets(equity, enabled, allocation)
 
-        Weights come from ``globalConfig.STRATEGY_ALLOCATION`` (normalized so
-        explicit weights take priority; unweighted enabled strategies split the
-        leftover equally). With no weights at all, enabled strategies split
-        equity evenly. Strategies with no budget entry get the full equity
-        (legacy single-strategy behavior).
-        """
-        enabled = list(getattr(
-            globalConfig, "STRATEGIES_ENABLED", None) or ["rsi_mean_reversion"])
-        if not enabled:
-            enabled = ["rsi_mean_reversion"]
-        alloc = getattr(globalConfig, "STRATEGY_ALLOCATION", None) or {}
-        explicit = {
-            s: float(alloc[s])
-            for s in enabled
-            if alloc.get(s) is not None and float(alloc[s]) > 0
-        }
-        total_explicit = sum(explicit.values())
-        missing = [s for s in enabled if s not in explicit]
-        leftover_each = 0.0
-        if missing:
-            if total_explicit < 1.0:
-                leftover_each = (1.0 - total_explicit) / len(missing)
-        if not explicit:
-            # No weights configured — even split across enabled strategies.
-            even = 1.0 / len(enabled)
-            return {s: equity * even for s in enabled}
-        return {s: equity * (explicit.get(s, leftover_each)) for s in enabled}
+    def _exposure_multiplier(self) -> float:
+        """Drawdown-based size multiplier from the risk guard, in [0, 1]."""
+        value = self._risk_guard.exposure_multiplier()
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return 1.0
+        return min(max(float(value), 0.0), 1.0)
+
+    def _sizing_policy(self) -> SizingPolicy:
+        """Position-size limits from config (optional ones default to off)."""
+        def pct(name: str) -> float:
+            value = getattr(globalConfig, name, 0.0)
+            return float(value) if isinstance(value, (int, float)) else 0.0
+        return SizingPolicy(
+            size_pct=globalConfig.POSITION_SIZE_PCT,
+            risk_per_trade_pct=pct('RISK_PER_TRADE_PCT'),
+            vol_target_pct=pct('POSITION_VOL_TARGET_PCT'),
+            exposure=self._exposure_multiplier())
+
+    def _sizing_candidates(self, opportunities: List[TradingOpportunity],
+                           policy: SizingPolicy) -> List[Candidate]:
+        """Opportunities as sizing input; volatility only when it is used."""
+        def volatility(symbol: str) -> Optional[float]:
+            if policy.vol_target_pct <= 0:
+                return None
+            bars = self._fetch_ohlcv_once(symbol, self.VOL_LOOKBACK_DAYS)
+            vol = (annualized_volatility(bars['close'])
+                   if not bars.empty and 'close' in bars else None)
+            if vol is None:
+                logger.warning("No volatility estimate for %s — sized without "
+                               "the volatility cap", symbol)
+            return vol
+        return [Candidate(
+            item=op, symbol=op.symbol, strategy=op.strategy_name,
+            price=op.entry_price, stop_price=op.stop_loss_price,
+            annual_vol=volatility(op.symbol)) for op in opportunities]
 
     def _strategy_notional_used(self) -> Dict[str, float]:
         """Notional currently deployed per strategy (open positions only)."""
@@ -611,9 +626,6 @@ class TradingEngine:
                 logger.info("No new positions allowed")
                 return []
 
-            # Select top opportunities up to max new positions
-            selected_opportunities = opportunities[:max_new_positions]
-
             # Per-strategy capital budgets (Phase C multi-strategy allocation).
             budgets = self._strategy_budgets(equity)
             strategy_used = self._strategy_notional_used()
@@ -631,47 +643,11 @@ class TradingEngine:
                     cash, equity * min_cash_pct)
                 return []
 
-            # Calculate position size for each opportunity
-            position_allocations = []
-
-            for opportunity in selected_opportunities:
-                # Strategy budget cap: never exceed the strategy's allocated
-                # notional (existing open positions + this new position).
-                budget = budgets.get(opportunity.strategy_name, equity)
-                available = budget - strategy_used.get(
-                    opportunity.strategy_name, 0.0)
-                if available <= 0:
-                    logger.info(
-                        "Skipping %s (%s): strategy budget exhausted "
-                        "($%.2f remaining)",
-                        opportunity.symbol, opportunity.strategy_name, available)
-                    continue
-
-                # Equal weight allocation, capped by the strategy budget and by
-                # the cash still available for new positions.
-                position_value = min(
-                    equity * globalConfig.POSITION_SIZE_PCT,
-                    available,
-                    investable_cash,
-                )
-                if position_value <= 0:
-                    logger.info(
-                        "Skipping %s: no cash remaining for new positions",
-                        opportunity.symbol)
-                    break
-
-                shares = int(position_value / opportunity.entry_price)
-
-                if shares > 0:
-                    position_allocations.append((opportunity, shares))
-                    notional = shares * opportunity.entry_price
-                    strategy_used[opportunity.strategy_name] = (
-                        strategy_used.get(opportunity.strategy_name, 0.0)
-                        + notional
-                    )
-                    investable_cash -= notional
-
-            return position_allocations
+            policy = self._sizing_policy()
+            return allocate_entries(
+                self._sizing_candidates(opportunities, policy), policy,
+                equity=equity, capital=investable_cash,
+                max_new=max_new_positions, budgets=budgets, used=strategy_used)
 
         except Exception as e:
             logger.error("Error calculating position sizes: %s", e)
@@ -749,55 +725,20 @@ class TradingEngine:
                 logger.info("No new short positions allowed (position cap)")
                 return []
 
-            selected_opportunities = opportunities[:max_new_positions]
-
-            if not selected_opportunities:
+            if not opportunities:
                 return []
 
-            # Per-strategy capital budgets (Phase C multi-strategy allocation).
-            budgets = self._strategy_budgets(equity)
-            strategy_used = self._strategy_notional_used()
-
-            position_allocations = []
-
-            # Distribute remaining short capacity evenly
-            per_position_notional = available_short_notional / \
-                len(selected_opportunities)
-
-            for opportunity in selected_opportunities:
-                # Strategy budget cap (same rule as longs)
-                budget = budgets.get(opportunity.strategy_name, equity)
-                available = budget - strategy_used.get(
-                    opportunity.strategy_name, 0.0)
-                if available <= 0:
-                    logger.info(
-                        "Skipping short %s (%s): strategy budget exhausted "
-                        "($%.2f remaining)",
-                        opportunity.symbol, opportunity.strategy_name, available)
-                    continue
-
-                # Cap each to the per_position_notional, the strategy budget,
-                # or a percentage of equity, whichever is smaller
-                position_value = min(
-                    per_position_notional,
-                    equity * globalConfig.POSITION_SIZE_PCT,
-                    available,
-                )
-                shares = int(position_value / opportunity.entry_price)
-
-                if shares > 0:
-                    position_allocations.append((opportunity, shares))
-                    strategy_used[opportunity.strategy_name] = (
-                        strategy_used.get(opportunity.strategy_name, 0.0)
-                        + shares * opportunity.entry_price
-                    )
-                    logger.info(
-                        "Short alloc for %s: %d shares @ $%.2f = $%.2f notional",
-                        opportunity.symbol, shares, opportunity.entry_price,
-                        shares * opportunity.entry_price
-                    )
-
-            return position_allocations
+            # Per-strategy capital budgets (same rule as longs); the remaining
+            # short capacity is split evenly over the slots that can be filled.
+            policy = self._sizing_policy()
+            return allocate_entries(
+                self._sizing_candidates(opportunities, policy), policy,
+                equity=equity, capital=available_short_notional,
+                max_new=max_new_positions,
+                budgets=self._strategy_budgets(equity),
+                used=self._strategy_notional_used(),
+                per_position_cap=(available_short_notional
+                                  / min(len(opportunities), max_new_positions)))
 
         except Exception as e:
             logger.error("Error calculating short position sizes: %s", e)
