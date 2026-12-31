@@ -50,7 +50,7 @@ def make_config(path="missing.json", **evaluation):
     return SimpleNamespace(
         STRATEGIES_ENABLED=[RSI, MOM],
         STRATEGY_ALLOCATION={RSI: 0.75, MOM: 0.25},
-        EVALUATION={"expectations_path": path, **evaluation})
+        EVALUATION={"expectations_path": path, "history_path": "missing.csv", **evaluation})
 
 
 class FakeStorage:

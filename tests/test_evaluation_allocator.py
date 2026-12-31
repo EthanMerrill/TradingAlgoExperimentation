@@ -8,10 +8,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from evaluation import allocator
+from evaluation import allocator, history
 from evaluation.performance import collect_trades
 from evaluation.runner import iso_week, run_weekly_evaluation
 from evaluation.settings import EvaluationSettings
+from quant import allocation
 from evaluation_fakes import (
     MOM, RSI, FakeStorage, make_config, snapshot_row, trade_history, trade_row,
     write_expectations)
@@ -70,17 +71,52 @@ def test_step_limit_floor_and_recovery():
     assert steps.min() >= 0.8 - 1e-5 and steps.max() <= 1.2 + 1e-5
 
 
-def test_risk_tilt_only_removes_risk_unless_max_is_raised():
+def test_allocation_rule_only_removes_risk_unless_max_is_raised():
     returns = correlated_returns()
-    out = allocator.recommend_weights(BASE, {}, {}, returns, EvaluationSettings())
+    calm = EvaluationSettings(allocation_rule="inverse_vol_63")
+    out = allocator.recommend_weights(BASE, {}, {}, returns, calm)
     assert 0.6 <= out[RSI] < 0.75 and out[MOM] == 0.25
-    raised = EvaluationSettings(limits={MOM: {"max": 0.5}})
+    raised = EvaluationSettings(allocation_rule="inverse_vol_63", limits={MOM: {"max": 0.5}})
     out = allocator.recommend_weights(BASE, {}, {}, returns, raised)
     assert 0.25 < out[MOM] <= 0.30 + 1e-9
     assert sum(out.values()) <= 1.0 + 1e-6
-    # Too little shared history: no tilt.
-    assert allocator.risk_tilted_weights(
-        BASE, correlated_returns(59), EvaluationSettings()) == BASE
+    # Too little shared history, or the default rule: no change.
+    assert allocator.recommend_weights(BASE, {}, {}, correlated_returns(59), calm) == BASE
+    assert allocator.recommend_weights(BASE, {}, {}, returns, EvaluationSettings()) == BASE
+
+
+def test_live_rule_is_the_one_the_lab_backtests():
+    returns = correlated_returns()
+    for name, rule in allocation.RULES.items():
+        expected = rule(pd.Series(BASE), returns)
+        assert allocator.rule_weights(name, BASE, returns) == pytest.approx(expected.to_dict()), name
+
+
+def test_live_returns_replace_the_backtest_from_their_first_day():
+    days = pd.bdate_range("2026-01-05", periods=6)
+    modelled = pd.DataFrame({RSI: 0.01, MOM: 0.02}, index=days)
+    live = {RSI: pd.Series([-0.5, 0.5], index=[d.date() for d in days[3:5]]),
+            MOM: pd.Series(dtype=float)}
+    out = history.spliced_returns(live, modelled)
+    assert out[RSI].tolist()[:5] == [0.01, 0.01, 0.01, -0.5, 0.5] and np.isnan(out[RSI].iloc[5])
+    assert out[MOM].tolist() == [0.02] * 6
+
+
+def test_every_rule_is_recorded_each_week(expectations, tmp_path):
+    past = correlated_returns()
+    past.index = pd.bdate_range(end="2026-06-26", periods=len(past), name="date")
+    # A row from the evaluated week must not be used.
+    past.loc[pd.Timestamp(MONDAY)] = [9.0, 9.0]
+    past.to_csv(tmp_path / "h.csv")
+    storage = losing_storage()
+    storage.snapshots = []
+    rows = by_name(run_weekly_evaluation(
+        storage, make_config(expectations, history_path=str(tmp_path / "h.csv")), MONDAY))
+    details = rows[MOM]["details"]
+    assert set(details["rule_weights"]) == set(allocation.RULES)
+    assert details["rule_weights"]["fixed"] == 0.25 < details["rule_weights"]["inverse_vol_63"]
+    assert details["n_track_days"] == len(past) - 1 and abs(details["score"]) < 5
+    assert rows[MOM]["applied_weight"] == 0.25
 
 
 # -- weekly run -------------------------------------------------------------

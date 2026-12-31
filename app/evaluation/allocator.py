@@ -1,24 +1,21 @@
-"""Weekly strategy weights: configured base x health, with a mild risk tilt.
+"""Weekly strategy weights: configured base, allocation rule, then health.
 
 By default a strategy's configured weight is also its hard maximum, so the
 allocator can only take risk OFF; what it removes stays in cash.  Raising the
-"max" limit of a strategy lets the risk tilt move capital to it, but total
-exposure never exceeds the configured total.
+"max" limit of a strategy lets the allocation rule move capital to it, but
+total exposure never exceeds the configured total.
 """
 import logging
 from typing import Any, Dict, Mapping, Optional, Sequence
 
-import numpy as np
 import pandas as pd
 
 from evaluation.performance import as_number
 from evaluation.settings import EvaluationSettings
 from execution.sizing import strategy_budgets
+from quant.allocation import RULES
 
 logger = logging.getLogger(__name__)
-
-_MIN_TILT_DAYS = 60     # shared daily returns needed before any risk tilt
-_HALF_TRUST_DAYS = 252  # days at which estimates get half of ``risk_tilt``
 
 
 def base_weights(config: Any) -> Dict[str, float]:
@@ -31,29 +28,18 @@ def base_weights(config: Any) -> Dict[str, float]:
         1.0, enabled, allocation if isinstance(allocation, dict) else {})
 
 
-def risk_tilted_weights(base: Mapping[str, float], returns: pd.DataFrame,
-                        settings: EvaluationSettings) -> Dict[str, float]:
-    """Base weights pulled part of the way toward equal risk contribution.
+def rule_weights(rule: str, base: Mapping[str, float], returns: pd.DataFrame) -> Dict[str, float]:
+    """Weights of one of ``quant.allocation.RULES``, the ones the lab backtests.
 
-    The equal-risk target is ``1 / (vol x average correlation)``, scaled to
-    the base total.  The pull grows with the number of shared days and never
-    exceeds ``risk_tilt``; without enough data the base is returned unchanged.
+    ``returns``: daily returns above cash. Strategies without returns, or with
+    too few, leave the base weights unchanged.
     """
     names = [n for n, w in base.items() if w > 0]
-    if len(names) < 2 or not set(names) <= set(returns.columns):
+    if not names or not set(names) <= set(returns.columns):
         return dict(base)
     shared = returns[names].dropna()
-    vols = shared.std().to_numpy()
-    if len(shared) < _MIN_TILT_DAYS or not (vols > 1e-9).all():
-        return dict(base)
-    trust = settings.risk_tilt * len(shared) / (len(shared) + _HALF_TRUST_DAYS)
-    correlation = np.clip(np.corrcoef(shared.to_numpy(), rowvar=False), 0.0, 1.0)
-    target = 1.0 / (vols * correlation.mean(axis=1))
-    target *= sum(base[n] for n in names) / target.sum()
-    out = dict(base)
-    for name, equal_risk in zip(names, target):
-        out[name] = (1.0 - trust) * base[name] + trust * float(equal_risk)
-    return out
+    weights = RULES[rule](pd.Series({n: base[n] for n in names}), shared)
+    return {**base, **{n: float(w) for n, w in weights.items()}}
 
 
 def recommend_weights(base: Mapping[str, float],
@@ -61,19 +47,19 @@ def recommend_weights(base: Mapping[str, float],
                       previous_ratio: Mapping[str, float],
                       returns: pd.DataFrame,
                       settings: EvaluationSettings) -> Dict[str, float]:
-    """Next weights: tilt, health multiplier, weekly step limit, hard limits.
+    """Next weights: rule, health multiplier, weekly step limit, hard limits.
 
     ``previous_ratio`` is last week's weight divided by last week's base (1.0
     if unknown), so editing the configured base takes effect at once and only
     the evaluation's own adjustments are rate limited.  Hard limits win over
     the step limit.
     """
-    tilted = risk_tilted_weights(base, returns, settings)
+    target_weights = rule_weights(settings.allocation_rule, base, returns)
     step = settings.max_weekly_change
     out: Dict[str, float] = {}
     for name, weight in base.items():
         previous = weight * previous_ratio.get(name, 1.0)
-        target = tilted[name] * multipliers.get(name, 1.0)
+        target = target_weights[name] * multipliers.get(name, 1.0)
         target = min(max(target, previous * (1.0 - step)), previous * (1.0 + step))
         limits = settings.limits.get(name, {})
         high = limits.get("max", weight)
