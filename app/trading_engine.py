@@ -811,6 +811,13 @@ class TradingEngine:
                         f"{opportunity.symbol}: entry skipped — outside RTH")
                     return False
 
+                if self._has_unsettled_entry(opportunity.symbol):
+                    self._last_order_error = (
+                        f"{opportunity.symbol}: entry skipped — an earlier "
+                        "entry order is still unsettled")
+                    logger.warning(self._last_order_error)
+                    return False
+
                 # No new positions while storage is down: an entry we cannot
                 # record loses its metadata (stop/target, RSI params) and a
                 # restart would adopt it as 'unattributed'.  Exits still run.
@@ -850,7 +857,7 @@ class TradingEngine:
                     client_order_id=client_order_id,
                 )
 
-                order = self.trading_client.submit_order(order_request)
+                order = self._submit_order(order_request)
                 # Alpaca returns a uuid.UUID; keep ids as str everywhere (a
                 # UUID object made every position_metadata write fail).
                 raw_order_id = getattr(order, 'id', None)
@@ -892,7 +899,8 @@ class TradingEngine:
                     # (bounded) for a terminal status before re-querying.
                     settled = self._wait_for_orders_cancelled(
                         [str(placed_order_id)],
-                        timeout=self._entry_cancel_settle_seconds())
+                        timeout=self._entry_cancel_settle_seconds(),
+                        unreadable_ok=False)
                     entry_fill_price, entry_filled_qty = \
                         self._requery_entry_fill(placed_order_id)
                     if not settled:
@@ -1147,6 +1155,11 @@ class TradingEngine:
             storage.save_unsettled_entries([self._unsettled_entries[key]])
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.error("Could not persist unsettled entry %s: %s", key, e)
+
+    def _has_unsettled_entry(self, symbol: str) -> bool:
+        """True while a cancelled entry for ``symbol`` may still fill."""
+        return any(rec.get('symbol') == symbol
+                   for rec in self._unsettled_entries.values())
 
     def _load_unsettled_entries_once(self) -> None:
         """Load persisted watch records (after a restart) exactly once."""
@@ -1719,13 +1732,15 @@ class TradingEngine:
 
     def _wait_for_orders_cancelled(self, order_ids: List[str],
                                    timeout: float = 20.0,
-                                   poll_interval: float = 0.5) -> bool:
+                                   poll_interval: float = 0.5,
+                                   unreadable_ok: bool = True) -> bool:
         """Block until every order id reports a qty-releasing status (bounded).
 
         Returns True if all orders settled before ``timeout``.  Orders that
         cannot be polled are dropped from the wait so a single API hiccup
         cannot wedge the whole trading cycle — the caller's submit-retry loop
-        remains the final safety net.
+        remains the final safety net.  With ``unreadable_ok=False`` they stay
+        pending instead: an entry whose status is unknown may still fill.
         """
         if not order_ids or self.trading_client is None:
             return True
@@ -1742,7 +1757,8 @@ class TradingEngine:
                     logger.warning(
                         "Could not poll order %s for cancel status: %s",
                         order_id, e)
-                    pending.discard(order_id)
+                    if unreadable_ok:
+                        pending.discard(order_id)
                     continue
 
                 if status in _QTY_RELEASING_STATUSES:
@@ -1824,7 +1840,7 @@ class TradingEngine:
         last_error: Optional[Exception] = None
         for attempt in range(1, attempts + 1):
             try:
-                return self.trading_client.submit_order(oco_order)
+                return self._submit_order(oco_order)
             except Exception as e:  # pylint: disable=broad-exception-caught
                 if not _is_insufficient_qty_error(e):
                     raise
@@ -2105,7 +2121,7 @@ class TradingEngine:
                 client_order_id=client_order_id,
             )
             try:
-                order = self.trading_client.submit_order(order_request)
+                order = self._submit_order(order_request)
             except Exception as submit_exc:  # pylint: disable=broad-exception-caught
                 if 'cannot open a short sell' not in str(submit_exc).lower():
                     raise
@@ -2118,7 +2134,7 @@ class TradingEngine:
                 cancelled = self._cancel_open_orders_for_symbol(symbol)
                 if cancelled:
                     self._wait_for_orders_cancelled(cancelled)
-                order = self.trading_client.submit_order(order_request)
+                order = self._submit_order(order_request)
             placed_order_id = getattr(order, 'id', None)
             logger.info("Market %s order placed for %d shares of %s (reason: %s) — order %s",
                         action, shares, symbol, reason, placed_order_id)
@@ -2148,6 +2164,26 @@ class TradingEngine:
             logger.error(
                 "Error placing market %s order for %s: %s", action, symbol, e)
             return None
+
+    def _submit_order(self, request: Any) -> Any:
+        """Submit once; if the call fails, check whether the broker has it.
+
+        A dropped connection (or a gateway retry rejected as a duplicate id)
+        raises although the order was accepted. Treating that as a failure
+        made the caller submit it again under a new client_order_id.
+        """
+        assert self.trading_client is not None
+        try:
+            return self.trading_client.submit_order(request)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            wanted = getattr(request, 'client_order_id', None)
+            order = self._get_broker_order_by_client_id(wanted)
+            if order is None or getattr(
+                    order, 'client_order_id', None) != wanted:
+                raise
+            logger.warning("Submit of %s raised (%s) but the broker has the "
+                           "order — using it", wanted, e)
+            return order
 
     def _wait_for_order_fill(self, order_id: Optional[str],
                              timeout: float = 15.0,
@@ -2673,9 +2709,16 @@ class TradingEngine:
                         order_type='exit', strategy=op.strategy_name,
                         reason='opposite_signal')
 
-        entry_opportunities = [
-            op for op in opportunities if op.symbol not in exit_symbols
-        ]
+        # A queued entry can be retried after its first order filled late, so
+        # symbols already held in this direction are dropped here as well.
+        entry_opportunities = []
+        for op in opportunities:
+            if op.symbol in exit_symbols:
+                continue
+            if self._find_open_position(op.symbol) is not None:
+                logger.info("Skipping %s %s: already held", direction, op.symbol)
+                continue
+            entry_opportunities.append(op)
 
         # Shortability filter: shorting an asset the broker flags
         # shortable=False is a guaranteed rejection (42210000). Drop those up
