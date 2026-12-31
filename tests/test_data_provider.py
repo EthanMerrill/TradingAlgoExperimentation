@@ -308,7 +308,7 @@ class TestDataProvider(unittest.TestCase):
     def test_get_current_positions_uses_snapshot_price_fallback(self, _mock_sleep, mock_config):
         """A missing broker current_price is filled from the snapshot price."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
 
         with patch('data_provider.StockHistoricalDataClient') as mock_hist, \
@@ -344,7 +344,7 @@ class TestDataProvider(unittest.TestCase):
             self, _mock_sleep, mock_config):
         """The SDK returns a PositionSide enum, whose str() is not 'short'."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
 
         def position(symbol, qty, side):
@@ -368,7 +368,7 @@ class TestDataProvider(unittest.TestCase):
         """API failures are an empty frame by default but propagate when the
         caller (position reconcile) must tell failure from 'no positions'."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
 
         with patch('data_provider.StockHistoricalDataClient'), \
@@ -386,7 +386,7 @@ class TestDataProvider(unittest.TestCase):
     def test_filter_symbols_by_max_volume(self, _mock_sleep, mock_config):
         """Test universe filter excludes symbols above max volume."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
         mock_config.MIN_PRICE = 8.0
         mock_config.MAX_PRICE = 350.0
@@ -421,7 +421,7 @@ class TestDataProvider(unittest.TestCase):
     def test_filter_symbols_by_min_dollar_volume(self, _mock_sleep, mock_config):
         """Symbols whose price x previous-day volume is below the floor are dropped."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
         mock_config.MIN_PRICE = 8.0
         mock_config.MAX_PRICE = 1000.0
@@ -460,7 +460,7 @@ class TestDataProvider(unittest.TestCase):
         """Margin cap, options requirement and leveraged-ETF exclusion use the
         Alpaca asset record (raw and typed assets expose the same fields)."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
         mock_config.MIN_PRICE = 8.0
         mock_config.MAX_PRICE = 1000.0
@@ -539,7 +539,7 @@ class TestDataProvider(unittest.TestCase):
         """Typed assets fetch failing (unknown exchange enum, e.g. TXSE)
         must not empty the universe — the raw JSON fallback engages."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
         mock_config.MIN_PRICE = 8.0
         mock_config.MAX_PRICE = 350.0
@@ -589,7 +589,7 @@ class TestDataProvider(unittest.TestCase):
             self, _mock_sleep, mock_config):
         """When the typed fetch works, the raw fallback is not called."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
         mock_config.MIN_PRICE = 8.0
         mock_config.MAX_PRICE = 350.0

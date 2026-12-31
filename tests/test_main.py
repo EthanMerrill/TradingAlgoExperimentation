@@ -172,9 +172,9 @@ class TestMainModule(unittest.IsolatedAsyncioTestCase):
     def test_config_validation(self, mock_global_config):
         """Test configuration validation."""
         # Test with valid config
-        mock_global_config.PAPER_TRADE = True
+        mock_global_config.LIVE_TRADING = False
         mock_global_config.MIN_CASH_PCT = 0.1
-        mock_global_config.to_dict.return_value = {'paper_trade': True}
+        mock_global_config.to_dict.return_value = {'live_trading': False}
 
         # Import should work without issues
         try:

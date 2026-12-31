@@ -10,14 +10,15 @@ import pytest
 import config
 from config import Config
 from config_schema import ConfigError, declared_settings, unknown_keys
+from data_provider import DataProvider
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 
 
-def _load(data, env="dev"):
+def _load(data, env="dev", **variables):
     """A Config built from ``data`` (a dict, or raw file text)."""
     raw = data if isinstance(data, str) else json.dumps(data)
-    with patch.dict(os.environ, {"ENVIRONMENT": env}), \
+    with patch.dict(os.environ, {"ENVIRONMENT": env, **variables}), \
             patch("builtins.open", mock_open(read_data=raw)):
         return Config()
 
@@ -67,7 +68,6 @@ def test_mutable_defaults_are_not_shared():
     ("trading.max_positions", "10"),
     ("trading.max_positions", True),
     ("trading.max_daily_loss_pct", float("nan")),
-    ("trading.paper_trade", "false"),           # truthy string
     ("trading.halted", "true"),                 # was silently ignored
     ("trading.intraday_exit_time", "25:00"),
     ("trading.drawdown_baseline_date", "2999-01-01"),  # would hide any drawdown
@@ -122,15 +122,69 @@ def test_prod_refuses_a_missing_or_broken_file():
 
 @pytest.mark.parametrize("env", ["dev", "qa"])
 def test_paper_environments_fall_back_to_defaults(env, capsys):
-    assert _load_missing(env).PAPER_TRADE is True
+    assert _load_missing(env).LIVE_TRADING is False
     assert _load("{not json", env=env).MAX_POSITIONS == 10
     assert capsys.readouterr().out.count("Using default values") == 2
 
 
-def test_prod_may_trade_live():
-    live = _load({"trading": {"paper_trade": False}}, env="prod")
-    assert live.PAPER_TRADE is False
-    assert live.get_alpaca_config()["base_url"] == "https://api.alpaca.markets"
+LIVE_URL = "https://api.alpaca.markets"
+PAPER_URL = "https://paper-api.alpaca.markets"
+
+
+@pytest.fixture(name="keys")
+def _keys(monkeypatch):
+    """Both accounts' keys; the config reads them on demand."""
+    for account in ("LIVE", "QA_PAPER"):
+        monkeypatch.setenv(f"ALPACA_{account}_KEY", account)
+        monkeypatch.setenv(f"ALPACA_{account}_SECRET", "x")
+
+
+def _broker_is_paper(loaded):
+    """The ``paper`` flag the order-placing client is created with."""
+    with patch("data_provider.globalConfig", loaded), \
+            patch("data_provider.StockHistoricalDataClient"), \
+            patch("data_provider.TradingClient") as client:
+        assert DataProvider().trading_client is client.return_value
+    return client.call_args.kwargs["paper"]
+
+
+@pytest.mark.usefixtures("keys")
+def test_live_trading_switches_keys_and_endpoint_together():
+    live = _load({}, env="prod", LIVE_TRADING="true")
+    assert live.LIVE_TRADING is True
+    assert _broker_is_paper(live) is False
+    assert live.get_alpaca_config()["base_url"] == LIVE_URL
+    assert live.get_alpaca_config()["api_key"] == "LIVE"
+
+
+@pytest.mark.usefixtures("keys")
+@pytest.mark.parametrize("value", ["", "false", "0", "No"])
+def test_prod_is_on_paper_until_live_trading_is_turned_on(value):
+    paper = _load({}, env="prod", LIVE_TRADING=value)
+    assert paper.LIVE_TRADING is False
+    assert _broker_is_paper(paper) is True
+    assert paper.get_alpaca_config()["base_url"] == PAPER_URL
+    assert paper.get_alpaca_config()["api_key"] == "QA_PAPER"
+
+
+def test_the_old_switches_cannot_turn_on_live_trading(capsys):
+    old = _load({"trading": {"paper_trade": False}}, env="prod",
+                PAPER_TRADE="false")
+    assert old.LIVE_TRADING is False
+    out = capsys.readouterr().out
+    assert "trading.paper_trade is ignored" in out
+    assert "PAPER_TRADE is ignored" in out
+
+
+@pytest.mark.parametrize("env", ["dev", "qa", "typo"])
+def test_live_trading_is_refused_outside_prod(env):
+    with pytest.raises(ConfigError, match="Only prod"):
+        _load({}, env=env, LIVE_TRADING="true")
+
+
+def test_unclear_live_trading_value_stops_startup():
+    with pytest.raises(ConfigError, match="LIVE_TRADING"):
+        _load({}, env="prod", LIVE_TRADING="ture")
 
 
 def test_unknown_keys_are_warned_about(capsys):

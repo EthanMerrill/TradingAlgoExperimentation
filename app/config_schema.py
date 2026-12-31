@@ -43,6 +43,19 @@ def boolean(value: Any) -> Optional[str]:
     return None if isinstance(value, bool) else "must be true or false"
 
 
+def env_flag(name: str, value: Optional[str]) -> bool:
+    """An on/off environment variable; unset or empty is off.
+
+    Anything unrecognised raises: a typo must not pick a side on its own.
+    """
+    word = (value or '').strip().lower()
+    if word in ('true', '1', 'yes'):
+        return True
+    if word in ('', 'false', '0', 'no'):
+        return False
+    raise ConfigError(f"{name} = {value!r} must be true or false")
+
+
 def text(value: Any) -> Optional[str]:
     ok = isinstance(value, str) and value.strip()
     return None if ok else "must be a non-empty string"

@@ -20,6 +20,7 @@ from config_schema import (
     boolean,
     clock_time,
     count,
+    env_flag,
     fraction,
     integer,
     load_settings,
@@ -44,25 +45,31 @@ load_dotenv()
 
 ENVIRONMENTS = ('dev', 'qa', 'prod')
 
-# Environment -> (API key variable, secret variable) of its Alpaca account.
+# Alpaca account -> (API key variable, secret variable).
 _CREDENTIAL_VARS = {
     'dev': ('ALPACA_DEV_PAPER_KEY', 'ALPACA_DEV_PAPER_SECRET'),
     'qa': ('ALPACA_QA_PAPER_KEY', 'ALPACA_QA_PAPER_SECRET'),
-    'prod': ('ALPACA_LIVE_KEY', 'ALPACA_LIVE_SECRET'),
+    'live': ('ALPACA_LIVE_KEY', 'ALPACA_LIVE_SECRET'),
 }
 _PAPER_URL = 'https://paper-api.alpaca.markets'
 _LIVE_URL = 'https://api.alpaca.markets'
 
 # Keys that used to be read; explain rather than call them typos.
+_NO_MARKET_CAP = (
+    "Alpaca provides no market cap. Use min_dollar_volume / "
+    "max_margin_requirement / require_options instead.")
 _RETIRED_KEYS = {
-    'data_filtering.min_market_cap', 'data_filtering.max_market_cap'}
+    'data_filtering.min_market_cap': _NO_MARKET_CAP,
+    'data_filtering.max_market_cap': _NO_MARKET_CAP,
+    'trading.paper_trade':
+        "only the LIVE_TRADING environment variable selects live trading.",
+}
 
 
 class Config:
     """Configuration for the trading algorithm (use ``globalConfig``)."""
 
     # ----- trading ---------------------------------------------------------
-    PAPER_TRADE: bool = setting('trading.paper_trade', True, boolean)
     MAX_POSITIONS: int = setting('trading.max_positions', 10, count)
     MAX_NEW_POSITIONS_PER_DAY: int = setting(
         'trading.max_new_positions', 2, count)
@@ -240,7 +247,7 @@ class Config:
 
         Alpaca credentials stay in the environment and are read on demand by
         :meth:`get_alpaca_config`: ALPACA_DEV_PAPER_*, ALPACA_QA_PAPER_* and,
-        for prod only, ALPACA_LIVE_* (each with a KEY and a SECRET).
+        for live trading only, ALPACA_LIVE_* (each with a KEY and a SECRET).
         """
         self.ENVIRONMENT: str = os.getenv('ENVIRONMENT', 'dev').lower()
         if self.ENVIRONMENT not in ENVIRONMENTS:
@@ -249,7 +256,19 @@ class Config:
                 "Must be 'dev', 'qa', or 'prod'. Defaulting to 'dev'.")
             self.ENVIRONMENT = 'dev'
 
-        required_vars = _CREDENTIAL_VARS[self.ENVIRONMENT]
+        # The only switch between paper and real money. Everything else (keys,
+        # endpoint, logs, /health, the dashboard badge) follows it.
+        self.LIVE_TRADING: bool = env_flag(
+            'LIVE_TRADING', os.getenv('LIVE_TRADING'))
+        if self.LIVE_TRADING and self.ENVIRONMENT != 'prod':
+            raise ConfigError(
+                "LIVE_TRADING is on, but ENVIRONMENT is "
+                f"'{self.ENVIRONMENT}'. Only prod may trade real money.")
+        if os.getenv('PAPER_TRADE'):
+            print("Warning: PAPER_TRADE is ignored — " +
+                  _RETIRED_KEYS['trading.paper_trade'])
+
+        required_vars = self._credential_vars()
         missing_vars = [var for var in required_vars if not os.getenv(var)]
         if missing_vars:
             print(
@@ -358,9 +377,7 @@ class Config:
     def _warn_about_ignored_keys(self, data: Dict[str, Any]) -> None:
         for key in unknown_keys(type(self), data):
             if key in _RETIRED_KEYS:
-                print(f"Warning: {key} is ignored — "
-                      "Alpaca provides no market cap. Use min_dollar_volume / "
-                      "max_margin_requirement / require_options instead.")
+                print(f"Warning: {key} is ignored — {_RETIRED_KEYS[key]}")
             else:
                 print(f"Warning: unknown configuration key '{key}' is ignored "
                       "(typo?)")
@@ -396,35 +413,35 @@ class Config:
         """
         return datetime.now() - timedelta(days=self.BACKTEST_MONTHS * 30)
 
+    def _credential_vars(self) -> Tuple[str, str]:
+        """Names of the (key, secret) variables of the account in use."""
+        if self.LIVE_TRADING:
+            return _CREDENTIAL_VARS['live']
+        return _CREDENTIAL_VARS['dev' if self.ENVIRONMENT == 'dev' else 'qa']
+
     def get_alpaca_config(self) -> Dict[str, str]:
         """
-        Get Alpaca API configuration based on environment.
+        Get the Alpaca credentials and endpoint of the account in use.
 
-        Environment-specific key mapping:
-        - dev: Uses ALPACA_DEV_PAPER_KEY/SECRET (always paper trading)
-        - qa: Uses ALPACA_QA_PAPER_KEY/SECRET (always paper trading)
-        - prod: Uses ALPACA_LIVE_KEY/SECRET for live trading, or the QA paper
-          account when PAPER_TRADE is on, as a safety measure
+        - LIVE_TRADING on (prod only): ALPACA_LIVE_KEY/SECRET
+        - otherwise paper: ALPACA_DEV_PAPER_* in dev, ALPACA_QA_PAPER_* in qa
+          and in prod
 
         Returns:
             Dictionary with api_key, secret_key, and base_url
         """
-        live = self.ENVIRONMENT == 'prod' and not self.PAPER_TRADE
-        account = self.ENVIRONMENT
-        if account == 'prod' and not live:
-            account = 'qa'
-        key_var, secret_var = _CREDENTIAL_VARS[account]
+        key_var, secret_var = self._credential_vars()
         return {
             'api_key': os.environ.get(key_var, ''),
             'secret_key': os.environ.get(secret_var, ''),
-            'base_url': _LIVE_URL if live else _PAPER_URL,
+            'base_url': _LIVE_URL if self.LIVE_TRADING else _PAPER_URL,
         }
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert configuration to dictionary for logging."""
         return {
             'storage_backend': self.STORAGE_BACKEND,
-            'paper_trade': self.PAPER_TRADE,
+            'live_trading': self.LIVE_TRADING,
             'max_positions': self.MAX_POSITIONS,
             'max_new_positions_per_day': self.MAX_NEW_POSITIONS_PER_DAY,
             'position_size_pct': self.POSITION_SIZE_PCT,
