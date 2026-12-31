@@ -47,3 +47,24 @@ def test_unvalidated_symbol_never_reports_in_sample_results():
         is_optimized=True, best_params=dict(PARAMS))
     out = WalkForwardValidator(SimpleNamespace(strategy=None))._aggregate_windows("X", "long", [window])
     assert not out.profitable and out.alpha == 0 and out.oos_total_return == 0
+
+
+def test_data_ending_before_the_window_gives_no_trade():
+    """A name delisted before the window must not trade on its last bar."""
+    strategy, data = RSIStrategy.create(), bars()
+    entries = [t["entry_date"] for t in strategy.backtest(
+        data, "X", close_open_at_end=True, **PARAMS).trade_details]
+    data = data.loc[:entries[5]]                      # an entry on the last bar
+    result = strategy.backtest(data, "X", trade_start=datetime(2030, 1, 1),
+                               close_open_at_end=True, **PARAMS)
+    assert result.num_trades == 0 and result.total_return == 0
+
+
+def test_loss_on_the_first_day_of_the_window_counts_as_drawdown():
+    strategy, data = RSIStrategy.create(), bars()
+    entry = strategy.backtest(data, "X", **PARAMS).trade_details[5]["entry_date"]
+    data = data.loc[:entry].copy()
+    data.loc[entry, ["low", "close"]] = data.loc[entry, "open"] * 0.8
+    result = strategy.backtest(data, "X", trade_start=entry, **PARAMS)
+    assert result.total_return < -0.04
+    assert np.isclose(abs(result.max_drawdown), -result.total_return)

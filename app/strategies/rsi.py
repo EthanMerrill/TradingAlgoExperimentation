@@ -574,7 +574,10 @@ class RSIStrategy(Strategy):
         first_bar = self._first_trade_bar(data.index, trade_start)
         trades, portfolio_values = self._simulate_trades(
             data, rsi, initial_cash, close_open_at_end=close_open_at_end, first_bar=first_bar)
-        portfolio = pd.Series(portfolio_values, index=data.index).iloc[first_bar:]
+        first_bar = min(first_bar, len(data) - 1)
+        portfolio = pd.Series(portfolio_values, index=data.index)
+        # One bar earlier, so that a loss on the first traded day is counted.
+        portfolio = portfolio.iloc[max(first_bar - 1, 0):]
         daily_returns = portfolio.pct_change().fillna(0)
 
         price_col = self._get_price_column(data)
@@ -616,7 +619,10 @@ class RSIStrategy(Strategy):
 
     @staticmethod
     def _first_trade_bar(index: pd.Index, trade_start: Any) -> int:
-        """Position of the first bar on or after ``trade_start`` (0 = no limit)."""
+        """Position of the first bar on or after ``trade_start`` (0 = no limit).
+
+        ``len(index)`` when every bar is earlier, so that nothing is traded.
+        """
         if trade_start is None or not isinstance(index, pd.DatetimeIndex) or index.empty:
             return 0
         start = pd.Timestamp(trade_start)
@@ -624,7 +630,7 @@ class RSIStrategy(Strategy):
             start = start.tz_localize(index.tz) if start.tz is None else start.tz_convert(index.tz)
         elif start.tz is not None:
             start = start.tz_localize(None)
-        return min(int(index.searchsorted(start)), len(index) - 1)
+        return int(index.searchsorted(start))
 
     @staticmethod
     def _ohlc_arrays(data: pd.DataFrame, price_col: str):
