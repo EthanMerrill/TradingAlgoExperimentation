@@ -94,6 +94,10 @@ export DATABASE_URL=postgresql://user:password@host:5432/dbname
 # Optional — container lifecycle & health
 export KEEP_ALIVE=true       # keep container alive after cycle
 export HEALTH_PORT=8080      # health check server port
+
+# Optional — failure alerts (see "Failure alerts")
+export ALERT_URL=            # Slack/Discord webhook or ntfy topic
+export ALERT_HEARTBEAT_URL=  # outside monitor to ping while healthy
 ```
 
 | Environment | Key Variable | Secret Variable |
@@ -223,6 +227,7 @@ python tests/test_positions_manager.py
 | `test_strategies_framework.py` | Strategy registry, Strategy ABC, generic optimizer path, RSI parity after the move |
 | `test_trading_engine.py` | Order placement, position sizing, OCO orders, dry-run mode, short selling |
 | `test_engine_multistrategy.py` | Strategy-aware dispatch, cross-strategy symbol dedup, per-strategy capital allocation, position tagging |
+| `test_alerts.py` | Failure alerts — what counts as a problem, repeats, delivery formats, heartbeat |
 | `test_bar_engine.py` | Intraday bar-loop engine — timeframe parsing, intraday position lifecycle, RTH timing, session-close exits |
 | `test_positions_manager.py` | Position reconciliation (cloud ↔ broker), open/close logic, enrichment |
 | `test_positions_reconcile_regression.py` | Regression tests — reconciliation always returns a list |
@@ -365,6 +370,31 @@ automatically.
 - Take-profit: 15% (default)
 - Max hold days: 30 (default)
 - Short selling with leverage cap (`max_short_long_ratio`: 0.30 default)
+
+### Failure alerts
+
+`app/alerts.py` checks once a minute and sends a message when:
+
+| Alert | Sent when |
+|-------|-----------|
+| Trading halted | New buys are blocked: drawdown, daily loss, manual halt, account status, or no broker or database answer for 15 minutes |
+| Exit keeps failing | A sale or stop update has been failing, or a close order has gone unfilled, for 5 minutes |
+| Rebalance skipped | A rebalance kept failing until its noon deadline |
+| Cycle missed, failed or stuck | The `SCHEDULE_TIME` run did not start within 15 minutes on a trading day, ended in an error, or has run for 3 hours |
+
+Each problem is sent once, again when it widens, and once more when it is over.
+Halts, failed cycles and stuck daily exits are repeated every 24 hours. The app
+also sends "Alerts are on" at every start. What was already sent is kept in
+memory, so a restart repeats a problem that is still there.
+
+Set `ALERT_URL` to turn alerts on: a Slack or Discord incoming webhook, or an
+ntfy topic. Messages can include the account's equity, and anyone who knows an
+ntfy.sh topic name can read it, so use a long random one.
+
+The app cannot report that it is down. For that, set `ALERT_HEARTBEAT_URL` to a
+check at an outside monitor such as healthchecks.io (period 5 minutes, grace 10
+minutes). The pings also stop while alerts cannot be delivered. `KEEP_ALIVE`
+must be on for both; dry runs send nothing.
 
 ---
 

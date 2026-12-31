@@ -276,6 +276,12 @@ class Config:
         self.KEEP_ALIVE: bool = os.getenv(
             'KEEP_ALIVE', 'false').lower() in ('true', '1', 'yes')
         self.HEALTH_PORT: int = int(os.getenv('HEALTH_PORT', '8080'))
+        # Where failure alerts go, and the outside monitor to ping while the
+        # app is healthy (app/alerts.py). Both URLs are secrets: never log
+        # them. Empty turns each one off.
+        self.ALERT_URL: str = os.getenv('ALERT_URL', '').strip()
+        self.ALERT_HEARTBEAT_URL: str = os.getenv(
+            'ALERT_HEARTBEAT_URL', '').strip()
         # Daily schedule time in Eastern Time (HH:MM, 24h). When set, the app
         # auto-triggers a cycle at this time each day. Empty disables it.
         self.SCHEDULE_TIME: str = os.getenv('SCHEDULE_TIME', '').strip()
