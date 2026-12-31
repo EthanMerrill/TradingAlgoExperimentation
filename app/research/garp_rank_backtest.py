@@ -1365,8 +1365,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         summaries[value], _ = run_measure(a, inp, value, out, stamp)
     comp = comparison_table(summaries, a.top_n)
     comp.to_csv(os.path.join(run_dir, "comparison.csv"))
+    flat = comp.set_axis([" + ".join(filter(None, k)) for k in comp.index])
     with open(os.path.join(run_dir, "comparison.md"), "w") as f:
-        f.write(f"# Top {a.top_n} portfolios, {a.test_start} to {a.end}\n\n{fmt_table(comp)}\n")
+        f.write(f"# Top {a.top_n} portfolios, {a.test_start} to {a.end}\n\n{fmt_table(flat)}\n")
     logger.info("COMPARISON:\n%s", comp.round(3).to_string())
     logger.info("Done in %.0fs. Outputs in %s", time.time() - t0, run_dir)
     return 0
