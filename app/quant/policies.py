@@ -194,11 +194,14 @@ def slot_targets(entry_score: pd.DataFrame, exit_signal: pd.DataFrame, slots: in
 def weight_targets(close: pd.DataFrame, days: Iterable[int],
                    rule: Callable[[pd.DataFrame], pd.Series], history: int = 253,
                    start: int = 0) -> pd.DataFrame:
-    """Target table that applies ``rule`` to the last ``history`` rows on each decision day."""
+    """Target table that applies ``rule`` to the last ``history`` rows on each decision day.
+
+    An asset the rule does not name is sold: its target is 0, not "leave alone".
+    """
     out = np.full(close.shape, np.nan, dtype=np.float32)
     for i in days:
         if i >= max(start, history - 1):
-            out[i] = rule(close.iloc[i - history + 1:i + 1]).reindex(close.columns).to_numpy()
+            out[i] = rule(close.iloc[i - history + 1:i + 1]).reindex(close.columns).fillna(0.0).to_numpy()
     return pd.DataFrame(out, index=close.index, columns=close.columns)
 
 

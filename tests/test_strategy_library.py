@@ -48,6 +48,20 @@ def test_no_library_strategy_reacts_to_the_future():
         assert past.sum(axis=1).max() <= 1.0 + 1e-5, name
 
 
+def test_assets_a_rule_drops_are_sold():
+    close = panel(["A", "B"], False)["close"]
+    picks = iter(["A", "B"])
+    table = policies.weight_targets(close, [300, 320], lambda _c: pd.Series({next(picks): 1.0}))
+    assert table.iloc[300].tolist() == [1.0, 0.0] and table.iloc[320].tolist() == [0.0, 1.0]
+
+
+def test_periodic_fund_rules_state_a_weight_for_every_asset():
+    funds = panel(ASSET_CLASSES + SECTORS + FACTORS + ["BIL"], False)
+    for name, spec in etf_library(funds, 273, ASSET_CLASSES, SECTORS).items():
+        decided = spec["build"](0, None).dropna(how="all").iloc[1:]
+        np.testing.assert_allclose(decided.sum(axis=1), 1.0, atol=1e-5, err_msg=name)
+
+
 def test_trend_quality_matches_a_direct_regression():
     close = panel(["A"], False)["close"]
     y = np.log(close["A"].iloc[-90:].to_numpy())
