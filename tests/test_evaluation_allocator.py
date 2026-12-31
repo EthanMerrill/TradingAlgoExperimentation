@@ -234,3 +234,14 @@ def test_endpoint(client):
     client.application.config["storage"].load_strategy_evaluations = \
         lambda weeks: None
     assert client.get("/api/evaluation", headers=auth()).status_code == 500
+
+
+def test_zero_limit_on_every_strategy_means_no_capital():
+    """All-zero weights used to be read as "none configured": full capital."""
+    import trading_engine
+    config = make_config(mode="active", limits={RSI: {"max": 0.0}})
+    config.STRATEGIES_ENABLED, config.STRATEGY_ALLOCATION = [RSI], {RSI: 1.0}
+    with patch.object(trading_engine, "globalConfig", config), \
+            patch.object(trading_engine, "storage", FakeStorage()):
+        budgets = trading_engine.TradingEngine._strategy_budgets(Mock(), 1000.0)
+    assert budgets == {RSI: 0.0}

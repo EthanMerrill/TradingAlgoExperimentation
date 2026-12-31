@@ -24,6 +24,7 @@ BASE = SizingPolicy(size_pct=0.1)
     ({"a": 0.85, "b": 0.1}, {"a": 850, "b": 100}),       # may leave cash idle
     ({"a": 1.0, "b": 1.0}, {"a": 500, "b": 500}),        # over-allocated
     ({"a": 0.75, "b": 0.0}, {"a": 750, "b": 0}),         # 0 = no capital
+    ({"a": 0, "b": 0}, {"a": 0, "b": 0}),                # not an even split
     ({"a": None, "b": 0.4}, {"a": 600, "b": 400}),
 ])
 def test_strategy_budgets(alloc, expected):

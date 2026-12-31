@@ -60,7 +60,7 @@ def strategy_budgets(equity: float, enabled: Sequence[str],
     """
     weights = {s: max(float(w), 0.0) for s in enabled
                if (w := allocation.get(s)) is not None}
-    if not any(weights.values()):
+    if not weights:
         return {s: equity / len(enabled) for s in enabled}
     total = sum(weights.values())
     if total > 1.0 + 1e-9:
