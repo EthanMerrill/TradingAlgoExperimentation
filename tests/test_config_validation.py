@@ -154,7 +154,7 @@ def test_live_trading_switches_keys_and_endpoint_together():
     assert live.LIVE_TRADING is True
     assert _broker_is_paper(live) is False
     assert live.get_alpaca_config()["base_url"] == LIVE_URL
-    assert live.get_alpaca_config()["api_key"] == "LIVE"
+    assert live.get_alpaca_config()["api_key"] == "LIVE"  # pragma: allowlist secret
 
 
 @pytest.mark.usefixtures("keys")
@@ -164,7 +164,7 @@ def test_prod_is_on_paper_until_live_trading_is_turned_on(value):
     assert paper.LIVE_TRADING is False
     assert _broker_is_paper(paper) is True
     assert paper.get_alpaca_config()["base_url"] == PAPER_URL
-    assert paper.get_alpaca_config()["api_key"] == "QA_PAPER"
+    assert paper.get_alpaca_config()["api_key"] == "QA_PAPER"  # pragma: allowlist secret
 
 
 def test_the_old_switches_cannot_turn_on_live_trading(capsys):
