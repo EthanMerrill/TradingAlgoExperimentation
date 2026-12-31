@@ -28,3 +28,6 @@ logs/*
 
 # Research run outputs
 app/research/logs/
+
+# Research data caches (SEC filings, price panels)
+app/research/cache/
