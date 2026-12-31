@@ -21,8 +21,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 from alpaca.trading.client import TradingClient
-from alpaca.trading.enums import OrderSide, QueryOrderStatus, TimeInForce
-from alpaca.trading.requests import GetOrdersRequest, MarketOrderRequest
+from alpaca.trading.enums import QueryOrderStatus
+from alpaca.trading.requests import GetOrdersRequest
 
 # Ensure the app directory is on the path so that existing conftest /
 # project-level imports work if needed.
@@ -347,7 +347,6 @@ class TestPlaceBuyOrder:
         # Find the entry leg (bracket parent).
         entry_order = None
         for order in open_orders:
-            oid = str(getattr(order, "id", ""))
             # entry legs have 'simple' or 'bracket' order_class; bracket legs
             # have 'stop' / 'limit'.  Prefer the first non-leg order.
             cls_val = getattr(getattr(order, "order_class", ""), "value", "")

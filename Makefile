@@ -1,10 +1,12 @@
-.PHONY: help install lint test test-integration security run clean docker-build docker-run
+.PHONY: help install lint typecheck test check test-integration security run clean docker-build docker-run
 
 help:
 	@echo "Common Makefile targets:"
 	@echo "  install          Install Python dependencies"
 	@echo "  lint             Run flake8 linter"
-	@echo "  test             Run all tests (pytest or custom runner)"
+	@echo "  typecheck        Run mypy"
+	@echo "  test             Run all tests (offline; no credentials needed)"
+	@echo "  check            lint + typecheck + test, as CI does"
 	@echo "  test-integration Run live Alpaca order integration tests"
 	@echo "  security         Run secret-scanning guard (detect-secrets + logging check)"
 	@echo "  run              Run the main trading algorithm"
@@ -13,10 +15,13 @@ help:
 	@echo "  docker-run       Run the app in Docker"
 
 install:
-	pip install -r requirements.txt
+	pip install -r requirements.txt -r requirements-dev.txt
 
 lint:
-	flake8 app/ --max-line-length=120
+	flake8 app tests
+
+typecheck:
+	mypy
 
 security:
 	# Static guard: no secret-named env value is emitted from print()/logger.
@@ -24,13 +29,13 @@ security:
 	# Committed-secret scan against the audited baseline (all hooks).
 	.venv/bin/python -m pre_commit run --all-files
 
+# Always through pytest: tests/conftest.py is what keeps a run away from the
+# real broker and database.
 test:
-	# Prefer pytest, fallback to custom runner if needed
-	@if [ -f tests/run_tests.py ]; then \
-		python tests/run_tests.py; \
-	else \
-		pytest; \
-	fi
+	pytest
+
+# Everything CI checks.
+check: lint typecheck test
 
 test-integration:
 	# Live Alpaca paper-trading integration tests (requires .env with ALPACA_DEV_PAPER_KEY/SECRET)

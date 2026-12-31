@@ -178,7 +178,7 @@ class TestMainModule(unittest.IsolatedAsyncioTestCase):
 
         # Import should work without issues
         try:
-            from main import TradingAlgorithm  # pylint: disable=unused-import
+            from main import TradingAlgorithm  # noqa: F401  pylint: disable=unused-import
             config_valid = True
         except Exception:  # pylint: disable=broad-exception-caught
             config_valid = False

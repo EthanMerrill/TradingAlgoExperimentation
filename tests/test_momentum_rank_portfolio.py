@@ -25,7 +25,8 @@ class TestSimulate(unittest.TestCase):
         k = _base()
         eq, trades = simulate(slots=1, exit_mode="sma", buffer=20, **k)
         self.assertEqual(trades, [])            # still held at the end
-        k["close"][5:, 0] = 20.0; k["open_"][5:, 0] = 20.0
+        k["close"][5:, 0] = 20.0
+        k["open_"][5:, 0] = 20.0
         eq, _ = simulate(slots=1, exit_mode="sma", buffer=20, **k)
         self.assertAlmostEqual(eq[-1], 200_000.0)  # bought sym 0 at 10 on day 1
 
@@ -56,7 +57,8 @@ class TestSimulate(unittest.TestCase):
 
     def test_delisted_holding_sold_at_last_close(self):
         k = _base(n=30)
-        k["close"][12:, 0] = np.nan; k["open_"][12:, 0] = np.nan
+        k["close"][12:, 0] = np.nan
+        k["open_"][12:, 0] = np.nan
         k["close"][11, 0] = 7.0
         _, trades = simulate(slots=1, exit_mode="sma", buffer=20, **k)
         self.assertEqual(trades[0]["exit_reason"], "data_end")

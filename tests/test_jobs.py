@@ -71,7 +71,6 @@ class TestJobManager(unittest.TestCase):
 
     def test_thread_safety(self):
         job = self.mgr.start_job("full_cycle")
-        errors = []
 
         def update_many():
             for i in range(200):
@@ -82,6 +81,7 @@ class TestJobManager(unittest.TestCase):
             t.start()
         for t in threads:
             t.join()
+        # 0-199 is clamped to 100, so every thread ends there.
         active = self.mgr.get_active()
         self.assertEqual(active.progress, 100)
 

@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'app'))
 
-import pytz
+import pytz  # noqa: E402
 
 from trading_engine import TradingEngine, TradingOpportunity  # noqa: E402
 

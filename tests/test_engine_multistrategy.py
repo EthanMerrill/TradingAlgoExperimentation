@@ -215,7 +215,6 @@ class TestPositionTagging(unittest.TestCase):
         created = self.engine._positions_manager.open_position.call_args[0][0]
         self.assertEqual(created.strategy_name, "test_sig_a")
 
-
     def test_entry_order_id_carries_strategy_code(self):
         self.engine.set_dry_run_mode(False)
         self.engine.trading_client = Mock()
@@ -246,6 +245,7 @@ class TestPositionTagging(unittest.TestCase):
             self.assertFalse(self.engine.place_buy_order(opp, 11))
         self.engine.trading_client.submit_order.assert_not_called()
         self.assertIn("database unavailable", self.engine._last_order_error)
+
 
 if __name__ == "__main__":
     unittest.main()

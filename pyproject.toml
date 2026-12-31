@@ -2,3 +2,71 @@
 testpaths = ["tests"]
 asyncio_default_fixture_loop_scope = "function"
 addopts = "--strict-markers"
+
+[tool.mypy]
+python_version = "3.13"
+mypy_path = "app"
+files = ["app"]
+# One-off research scripts are not part of the running app.
+exclude = "^app/research/"
+check_untyped_defs = true
+warn_redundant_casts = true
+warn_unused_ignores = false
+show_error_codes = true
+
+# Third-party packages that ship no type information.
+[[tool.mypy.overrides]]
+module = ["asyncpg.*", "dateutil.*", "joblib.*", "pandas.*", "pytz.*", "scipy.*", "waitress.*"]
+ignore_missing_imports = true
+
+# New code is fully annotated.
+[[tool.mypy.overrides]]
+module = [
+    "config", "config_schema", "jobs", "session_recorder", "workers",
+    "evaluation.*", "execution.*", "quant.*",
+]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+no_implicit_reexport = true
+strict_equality = true
+
+# Error codes with findings that predate the CI gate, per module. Every other
+# code is enforced everywhere. Drop a code once its module is clean; never add
+# one for new code.
+[[tool.mypy.overrides]]
+module = "evaluation.metrics"
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+
+[[tool.mypy.overrides]]
+module = "trading_engine"
+# Mostly the Optional clients injected after construction.
+disable_error_code = ["arg-type", "assignment", "attr-defined", "union-attr"]
+
+[[tool.mypy.overrides]]
+module = "positions"
+disable_error_code = ["arg-type", "dict-item", "return-value", "union-attr"]
+
+[[tool.mypy.overrides]]
+module = "health_server"
+disable_error_code = ["arg-type", "assignment"]
+
+[[tool.mypy.overrides]]
+module = "portfolio_backtest"
+disable_error_code = ["var-annotated"]
+
+[[tool.mypy.overrides]]
+module = "storage.backend"
+disable_error_code = ["name-defined"]
+
+[[tool.mypy.overrides]]
+module = "storage.postgres"
+disable_error_code = ["assignment", "union-attr"]
+
+[[tool.mypy.overrides]]
+module = "strategies.rsi"
+disable_error_code = ["arg-type", "assignment"]
+
+[[tool.mypy.overrides]]
+module = ["strategies.leveraged_flow_portfolio", "strategies.leveraged_rebalance_signal"]
+disable_error_code = ["dict-item", "type-var", "var-annotated"]

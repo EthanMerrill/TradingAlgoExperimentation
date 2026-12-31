@@ -227,7 +227,8 @@ class TestConfig(unittest.TestCase):
         'ALPACA_DEV_PAPER_KEY': 'test_key',
         'ALPACA_DEV_PAPER_SECRET': 'test_secret',
     })
-    @patch('builtins.open', mock_open(read_data='{"data_filtering": {"min_volume": 1000, "min_price": 10.0, "max_price": 250.0}}'))
+    @patch('builtins.open', mock_open(read_data=(
+        '{"data_filtering": {"min_volume": 1000, "min_price": 10.0, "max_price": 250.0}}')))
     def test_data_filtering_max_limits_default_none(self, _mock_dotenv):
         """Optional universe filters default to off when omitted."""
         from config import Config

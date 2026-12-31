@@ -280,7 +280,9 @@ class TestIntradayExit(unittest.TestCase):
 
     def test_exit_due_before_close_only_during_rth(self):
         from utils.calendar import US_EASTERN
-        wed = lambda h, m: US_EASTERN.localize(datetime(2026, 9, 2, h, m))
+
+        def wed(h, m):
+            return US_EASTERN.localize(datetime(2026, 9, 2, h, m))
         self.assertFalse(self.be.intraday_exit_due(wed(15, 54)))
         self.assertTrue(self.be.intraday_exit_due(wed(15, 55)))
         self.assertFalse(self.be.intraday_exit_due(wed(16, 30)))  # post close
@@ -288,7 +290,9 @@ class TestIntradayExit(unittest.TestCase):
     def test_exit_due_before_early_close(self):
         # Day after Thanksgiving 2026 closes at 13:00 ET → cutoff 12:55.
         from utils.calendar import US_EASTERN
-        fri = lambda h, m: US_EASTERN.localize(datetime(2026, 11, 27, h, m))
+
+        def fri(h, m):
+            return US_EASTERN.localize(datetime(2026, 11, 27, h, m))
         self.assertFalse(self.be.intraday_exit_due(fri(12, 54)))
         self.assertTrue(self.be.intraday_exit_due(fri(12, 55)))
         self.assertFalse(self.be.intraday_exit_due(fri(13, 30)))  # post close

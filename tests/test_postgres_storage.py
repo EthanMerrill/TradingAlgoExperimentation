@@ -114,7 +114,9 @@ class TestPostgresStorage(unittest.TestCase):
     def test_save_bt_success(self):
         from strategies.base import BacktestResult
         s = self._connected()
-        r = [BacktestResult(symbol="AAPL", params={"rsi_period": 14, "rsi_lower": 30, "rsi_upper": 70, "current_rsi": 45.0}, total_return=0.15, buy_and_hold_return=0.1, alpha=0.05,
+        r = [BacktestResult(symbol="AAPL", params={
+             "rsi_period": 14, "rsi_lower": 30, "rsi_upper": 70, "current_rsi": 45.0},
+             total_return=0.15, buy_and_hold_return=0.1, alpha=0.05,
              num_trades=5, win_rate=0.6, avg_trade_duration=10.5, max_drawdown=0.08,
              sharpe_ratio=1.2, profitable=True)]
         self.assertTrue(s.save_backtest_results(r, "20250610_170000"))
@@ -645,8 +647,7 @@ class TestPostgresStorage(unittest.TestCase):
         self.assertEqual(_filename_to_timestamp("positions_20250610_170343.csv"),
                          "20250610_170343")
 
-
-# --- strategy_daily_performance ---
+    # --- strategy_daily_performance ---
 
     def test_strategy_performance_schema_in_ddl(self):
         """The DDL must create strategy_daily_performance with upsert key."""

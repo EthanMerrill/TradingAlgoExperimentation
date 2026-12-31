@@ -5,9 +5,9 @@ Tests for the live leveraged-ETF flow portfolio strategy.
 import os
 import sys
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
@@ -17,7 +17,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'app'))
 from strategies.leveraged_flow_portfolio_strategy import (  # noqa: E402
     LeveragedFlowPortfolioStrategy,
 )
-from strategies.leveraged_rebalance_signal import prepare_features  # noqa: E402
 from strategies.registry import get_strategy, list_strategies  # noqa: E402
 from strategies.base import StrategyContext  # noqa: E402
 
