@@ -2,6 +2,7 @@
 import base64
 import json
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import numpy as np
@@ -291,3 +292,11 @@ def test_partial_sales_are_not_scored_as_trades():
     trim = {**row, "entry_client_order_id": trim_entry_id("MR_A-BUY-1", "o9")}
     trades = collect_trades([row, trim], MONDAY)
     assert len(trades.trades[RSI]) == 1 and not trades.excluded
+
+
+def test_shipped_history_covers_the_strategies_dev_trades():
+    shipped, problems = history.load_history(EvaluationSettings().history_path)
+    dev = json.loads((Path(__file__).parents[1] / "config" / "dev.json").read_text())
+    assert not problems and shipped.notna().all().all()
+    assert set(dev["strategies"]["enabled"]) <= set(shipped)
+    assert len(shipped) >= 252 and shipped.abs().max().max() < 0.25
