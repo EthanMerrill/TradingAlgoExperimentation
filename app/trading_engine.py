@@ -2458,6 +2458,10 @@ class TradingEngine:
         """True while a submitted close order still needs following up."""
         return bool(self._exit_orders)
 
+    def unconfirmed_exit_symbols(self) -> List[str]:
+        """Symbols whose submitted close order has not been seen to fill."""
+        return sorted(self._exit_orders)
+
     def _follow_up_exits(self) -> bool:
         """Check close orders that had not filled in time.
 
@@ -2501,7 +2505,9 @@ class TradingEngine:
         from utils.calendar import to_eastern  # pylint: disable=import-outside-toplevel
         summary: Dict[str, Any] = {
             'orders_placed': 0, 'positions_exited': 0, 'errors': [],
-            'orders': [], 'exits_failed': [], 'done': True}
+            'orders': [], 'exits_failed': [], 'done': True,
+            # False while waiting for the next retry: nothing was tried.
+            'attempted': False}
         if self.dry_run or not is_regular_trading_hours(as_of):
             return summary
 
@@ -2523,6 +2529,7 @@ class TradingEngine:
             summary['done'] = False
             return summary
         self._exits_last_attempt = minutes_open
+        summary['attempted'] = True
 
         try:
             positions = self._positions_manager.get_and_reconcile_positions()
@@ -3212,6 +3219,7 @@ class TradingEngine:
                 error_msg = "Broker positions unavailable — skipping session: %s" % e
                 logger.error(error_msg)
                 session_summary['errors'].append(error_msg)
+                session_summary['aborted'] = error_msg
                 return session_summary
 
             # Best-effort: replace estimated exits in closed_trades with the
@@ -3274,6 +3282,7 @@ class TradingEngine:
                 logger.info(
                     "Dry run mode: Skipping positions save to storage")
             session_summary['errors'].append(error_msg)
+            session_summary['aborted'] = error_msg
 
         # Refresh persisted order statuses from the broker (best-effort).
         self._refresh_order_statuses()

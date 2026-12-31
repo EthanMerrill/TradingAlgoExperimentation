@@ -319,6 +319,8 @@ class TestConcurrencyAndDryRun(unittest.IsolatedAsyncioTestCase):
         algo.trading_engine.dry_run = False
         algo.trading_engine.set_dry_run_mode.side_effect = (
             lambda v: setattr(algo.trading_engine, 'dry_run', v))
+        algo.trading_engine.manage_open_positions.return_value = {}
+        algo.alerts = Mock()
         algo.positions_manager = Mock()
         algo.positions_manager.get_and_reconcile_positions.return_value = []
         algo.positions_manager.positions = []

@@ -5,6 +5,7 @@ Orchestrates the entire trading workflow.
 import argparse
 import asyncio
 import contextlib
+import functools
 import logging
 import sys
 import threading
@@ -12,12 +13,14 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 import session_recorder
+from alerts import AlertLoop, AlertMonitor, alert_worker
 from evaluation.runner import run_weekly_evaluation
 from data_provider import data_provider
 from storage import storage
 from positions import PositionsFetchError, PositionsManager
 from optimizer import StrategyOptimizer
 from walk_forward import WalkForwardValidator
+from risk import RiskGuard
 from trading_engine import TradingEngine
 from strategies.registry import get_strategy
 from utils import TradingCalendar, setup_logging, utc_now
@@ -28,6 +31,7 @@ from workers import (
     bar_loop_worker,
     daily_scheduler,
     finish_cycle_job,
+    next_run_at,
     run_triggered_cycles,
 )
 
@@ -63,6 +67,15 @@ class TradingAlgorithm:
         # scheduler and the bar-loop thread (they share one TradingEngine and
         # PositionsManager). Re-entrant so a thread may nest phases.
         self.trading_lock = threading.RLock()
+        # Told what the workers see go wrong (see alerts.py). It has its own
+        # risk guard: checking for a halt must not touch the engine's.
+        risk_guard = RiskGuard(
+            globalConfig, lambda: data_provider.get_account_info(),
+            lambda **kw: storage.load_session_metadata(**kw))
+        self.alerts = AlertMonitor(
+            risk_guard.entry_block_reason,
+            functools.partial(next_run_at, globalConfig.SCHEDULE_TIME)
+            if globalConfig.SCHEDULE_TIME else None)
 
     @contextlib.contextmanager
     def _trading_phase(self, dry_run: bool):
@@ -547,6 +560,22 @@ class TradingAlgorithm:
             run_weekly_evaluation(storage, globalConfig)
 
 
+def _start_alerts(algorithm: TradingAlgorithm,
+                  dry_run: bool) -> Optional[AlertLoop]:
+    """Start the alert thread, if alerts are configured."""
+    if dry_run or not (globalConfig.ALERT_URL or globalConfig.ALERT_HEARTBEAT_URL):
+        logger.warning("🔕 Failure alerts are off%s",
+                       " in dry run" if dry_run else " — set ALERT_URL")
+        return None
+    loop = AlertLoop(algorithm.alerts, globalConfig.ALERT_URL,
+                     globalConfig.ALERT_HEARTBEAT_URL, globalConfig.ENVIRONMENT)
+    threading.Thread(target=alert_worker, args=(loop,), daemon=True).start()
+    logger.info("🔔 Failure alerts: %s, heartbeat: %s",
+                "on" if globalConfig.ALERT_URL else "off",
+                "on" if globalConfig.ALERT_HEARTBEAT_URL else "off")
+    return loop
+
+
 async def main() -> Dict[str, Any]:
     """Main entry point."""
     parser = argparse.ArgumentParser(description='Trading Algorithm')
@@ -610,6 +639,7 @@ async def main() -> Dict[str, Any]:
             "🛟 Health server started on port %d",
             globalConfig.HEALTH_PORT,
         )
+        alert_loop = _start_alerts(algorithm, args.dry_run)
         if globalConfig.KEEP_ALIVE:
             logger.info(
                 "🛟 Dashboard available at http://localhost:%d/",
@@ -635,6 +665,9 @@ async def main() -> Dict[str, Any]:
             bar_loop_thread.start()
 
         shared_state['cycle_running'] = True
+        algorithm.alerts.cycle_started(args.dry_run)
+        session_result: Dict[str, Any] = {
+            'status': 'error', 'error': 'the app crashed during the cycle'}
         try:
             session_result = await algorithm.run_full_cycle(
                 force_backtest=args.force_backtest,
@@ -643,6 +676,10 @@ async def main() -> Dict[str, Any]:
             )
         finally:
             shared_state['cycle_running'] = False
+            algorithm.alerts.cycle_finished(session_result, args.dry_run)
+            if alert_loop is not None:
+                # Now, not in a minute: the process may be about to exit.
+                alert_loop.check()
         # Expose the completed result to the health server
         shared_state['last_result'] = session_result
         # Complete the startup job (if this first cycle was API-triggered).

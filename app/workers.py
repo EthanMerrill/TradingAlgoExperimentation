@@ -15,6 +15,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
+from alerts import REBALANCE
 from bar_engine import BarLoopEngine
 from config import globalConfig
 from data_provider import data_provider
@@ -120,6 +121,9 @@ async def _run_triggered_cycle(algorithm: 'TradingAlgorithm',
                                shared_state: Dict[str, Any]) -> None:
     flags = shared_state.get('cycle_flags', {})
     job_id = flags.get('job_id')
+    dry_run = bool(flags.get('dry_run', False))
+    algorithm.alerts.cycle_started(dry_run)
+    result: Dict[str, Any] = {'status': 'error', 'error': 'cycle interrupted'}
     logger.info(
         "🔄 Cycle triggered via API (flags=%s) — starting new run...", flags)
     try:
@@ -127,7 +131,7 @@ async def _run_triggered_cycle(algorithm: 'TradingAlgorithm',
             job_manager.mark_running(job_id)
         result = await algorithm.run_full_cycle(
             force_backtest=flags.get('force_backtest', False),
-            dry_run=flags.get('dry_run', False),
+            dry_run=dry_run,
             test_mode=flags.get('test_mode', False),
             run_session_only=flags.get('run_session_only', False),
             progress_cb=(job_manager.make_progress_callback(job_id)
@@ -144,6 +148,7 @@ async def _run_triggered_cycle(algorithm: 'TradingAlgorithm',
             job_manager.finish_job(job_id, False, error=str(e))
         shared_state['last_result'] = result
     finally:
+        algorithm.alerts.cycle_finished(result, dry_run)
         shared_state['cycle_running'] = False
         shared_state['cycle_flags'] = {}
 
@@ -264,7 +269,19 @@ class BarLoop:
         if (self.exits_managed_on == today
                 and not self.engine.has_unconfirmed_exits()):
             return
-        summary = self.engine.manage_open_positions(as_of=now)
+        alerts = self.algorithm.alerts
+        try:
+            summary = self.engine.manage_open_positions(as_of=now)
+        except Exception:
+            alerts.exits_attempted('daily', ['all positions'])
+            raise
+        if summary.get('attempted'):
+            failing = list(summary.get('exits_failed') or [])
+            if summary.get('errors') and not summary.get('done', True):
+                failing.append('all positions')   # they could not be loaded
+            alerts.exits_attempted('daily', failing)
+        alerts.exits_attempted(
+            'unfilled', self.engine.unconfirmed_exit_symbols())
         if summary.get('orders_placed') or summary.get('positions_exited'):
             logger.info("🛡️ Exit management: %s", summary)
         if summary.get('done', True):
@@ -288,6 +305,8 @@ class BarLoop:
         """Close intraday positions; done for the day only if all succeeded."""
         summary = self.bar_engine.close_intraday_positions(as_of=now)
         logger.info("🕓 Intraday session close: %s", summary)
+        self.algorithm.alerts.exits_attempted(
+            'intraday', summary.get('failed_symbols') or [])
         if summary.get('failed') or summary.get('errors'):
             logger.error(
                 "🕓 Intraday close incomplete (failed=%s) — will retry next tick",
@@ -349,10 +368,19 @@ def run_portfolio_rebalances(algorithm: 'TradingAlgorithm', now: datetime,
         if (now_et.hour, now_et.minute) >= PORTFOLIO_REBALANCE_DEADLINE:
             logger.error("🔁 %s: rebalance not completed by %02d:%02d ET — skipped "
                          "this session", name, *PORTFOLIO_REBALANCE_DEADLINE)
+            # After a restart this process may never have tried: the broker
+            # shows no fills when an earlier run had nothing to trade.
+            if done.get(f"_tried:{name}") == today:
+                algorithm.alerts.rebalance_skipped(
+                    name, "it kept failing until "
+                    "{:02d}:{:02d} ET and is off until its next date".format(
+                        *PORTFOLIO_REBALANCE_DEADLINE))
             done[name] = today
             continue
+        done[f"_tried:{name}"] = today
         if _rebalance(algorithm, name, strategy, now):
             done[name] = today
+            algorithm.alerts.rebalance_done(name)
 
 
 def _rebalance(algorithm: 'TradingAlgorithm', name: str, strategy: Any,
@@ -373,6 +401,8 @@ def _rebalance(algorithm: 'TradingAlgorithm', name: str, strategy: Any,
     summary = engine.execute_rebalance_plan(plan)
     errors = summary.get('errors', [])
     exit_errors = [e for e in errors if 'exit failed' in e or 'unavailable' in e]
+    algorithm.alerts.exits_attempted(
+        REBALANCE + name, [e.split(':')[0] for e in exit_errors])
     if exit_errors:
         logger.error("🔁 %s: rebalance exits incomplete (%s) — will retry", name, exit_errors)
         return False
