@@ -1,0 +1,172 @@
+"""Policies: turn signals into target weights.
+
+Target tables are (date x symbol) with these semantics, shared with
+``simulator.simulate``: NaN = leave the holding alone, 0 = sell it all,
+w > 0 = hold ``w`` of equity. Row ``d`` is decided at the close of ``d``.
+"""
+from dataclasses import dataclass
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+import numpy as np
+import pandas as pd
+
+from quant.signals import daily_returns, realized_vol, sma
+
+
+# ---------------------------------------------------------------------------
+# Single-date rules (used live and, row by row, in research)
+# ---------------------------------------------------------------------------
+
+def rank_buffer_selection(scores: pd.Series, held: Sequence[str], slots: int,
+                          buffer: int) -> List[str]:
+    """Names to hold: keep holdings ranked within ``buffer``, then fill by rank.
+
+    ``scores`` must already be restricted to eligible names. The buffer cuts
+    turnover: a holding is replaced only once it is clearly out of favour.
+    """
+    ranked = scores.dropna().sort_values(ascending=False, kind="stable")
+    keep_zone = set(ranked.index[:buffer])
+    keep = [s for s in ranked.index if s in set(held) and s in keep_zone][:slots]
+    chosen = set(keep)
+    fill = [s for s in ranked.index if s not in chosen][:slots - len(keep)]
+    return keep + fill
+
+
+def inverse_vol_weights(vol: pd.Series, max_weight: float = 1.0) -> pd.Series:
+    """Weights proportional to 1/vol, summing to at most 1, each capped."""
+    inv = 1.0 / vol.where(vol > 0)
+    total = inv.sum()
+    if not np.isfinite(total) or total <= 0:
+        return pd.Series(0.0, index=vol.index)
+    return (inv / total).fillna(0.0).clip(upper=max_weight)
+
+
+def trend_weights(close: pd.DataFrame, sma_days: int = 200, vol_days: int = 63,
+                  max_weight: float = 0.25, vol_target: Optional[float] = None) -> pd.Series:
+    """Asset-class trend following at the last row of ``close``.
+
+    Every asset gets an inverse-volatility share of capital; the share is held
+    only while the asset closes above its long moving average, else it stays
+    in cash (Faber 2007; Moskowitz, Ooi and Pedersen 2012). With ``vol_target``
+    the book is scaled down (never up) to that annualized volatility, using
+    the covariance of the last ``vol_days`` returns.
+    """
+    window = close.iloc[-(max(sma_days, vol_days) + 1):]
+    last = window.iloc[-1]
+    vol = realized_vol(window, vol_days).iloc[-1]
+    average = sma(window, sma_days).iloc[-1]
+    usable = last.notna() & average.notna() & (vol > 0)
+    weights = inverse_vol_weights(vol.where(usable), max_weight)
+    weights = weights.where(last > average, 0.0)
+    if vol_target and weights.sum() > 0:
+        cov = daily_returns(window).iloc[-vol_days:][weights.index].cov().fillna(0.0) * 252
+        book_vol = float(np.sqrt(max(weights @ cov @ weights, 0.0)))
+        if book_vol > vol_target:
+            weights = weights * (vol_target / book_vol)
+    return weights
+
+
+# ---------------------------------------------------------------------------
+# Whole-history target tables (research)
+# ---------------------------------------------------------------------------
+
+def rebalance_days(index: pd.DatetimeIndex, freq: str, offset: int = 0) -> np.ndarray:
+    """Row numbers of decision days: ``offset`` sessions before each period end.
+
+    ``freq`` is ``"W"`` (week) or ``"M"`` (month). Varying ``offset`` measures
+    how much a result depends on the arbitrary choice of day.
+    """
+    period = index.to_period("W-SUN" if freq == "W" else "M")
+    last = np.flatnonzero(np.append(period[1:] != period[:-1], False))
+    days = last - offset
+    return days[days >= 0]
+
+
+@dataclass(frozen=True)
+class RankRule:
+    """Hold the top ``slots`` names by score, with a rank buffer."""
+
+    slots: int = 20
+    buffer: int = 40
+    exposure: Optional[pd.Series] = None  # date -> share of equity invested
+    resize: bool = False                  # reset weights at every rebalance
+
+
+def rank_targets(score: pd.DataFrame, eligible: pd.DataFrame, days: Iterable[int],
+                 rule: RankRule, start: int = 0) -> pd.DataFrame:
+    """Target table for a ranked basket. ``eligible`` gates both entry and holding."""
+    out = np.full(score.shape, np.nan, dtype=np.float32)
+    masked = score.where(eligible)
+    column = {s: j for j, s in enumerate(score.columns)}
+    held: List[str] = []
+    last_level = 1.0
+    for i in days:
+        if i < start:
+            continue
+        level = 1.0 if rule.exposure is None else float(rule.exposure.iloc[i])
+        chosen = rank_buffer_selection(masked.iloc[i], held, rule.slots, rule.buffer) if level > 0 else []
+        weight = level / rule.slots
+        for s in held:
+            if s not in chosen:
+                out[i, column[s]] = 0.0
+        for s in chosen:
+            if s not in held or rule.resize or level != last_level:
+                out[i, column[s]] = weight
+        held, last_level = chosen, level
+    return pd.DataFrame(out, index=score.index, columns=score.columns)
+
+
+def slot_targets(entry_score: pd.DataFrame, exit_signal: pd.DataFrame, slots: int,
+                 max_hold: int, start: int = 0) -> pd.DataFrame:
+    """Daily entries (best finite score first) into free slots; exit on signal or age."""
+    out = np.full(entry_score.shape, np.nan, dtype=np.float32)
+    score = entry_score.to_numpy(dtype=float)
+    leave = exit_signal.to_numpy(dtype=bool)
+    age: Dict[int, int] = {}
+    for i in range(start, len(score)):
+        for j in list(age):
+            age[j] += 1
+            if leave[i, j] or age[j] >= max_hold:
+                out[i, j] = 0.0
+                del age[j]
+        free = slots - len(age)
+        if free <= 0:
+            continue
+        candidates = np.flatnonzero(np.isfinite(score[i]))
+        for j in candidates[np.argsort(-score[i, candidates], kind="stable")]:
+            if free == 0:
+                break
+            if j in age or out[i, j] == 0.0:
+                continue
+            out[i, j] = 1.0 / slots
+            age[int(j)] = 0
+            free -= 1
+    return pd.DataFrame(out, index=entry_score.index, columns=entry_score.columns)
+
+
+def weight_targets(close: pd.DataFrame, days: Iterable[int], start: int = 0,
+                   **params) -> pd.DataFrame:
+    """Target table that applies :func:`trend_weights` on each decision day."""
+    out = np.full(close.shape, np.nan, dtype=np.float32)
+    need = max(params.get("sma_days", 200), params.get("vol_days", 63)) + 1
+    for i in days:
+        if i >= max(start, need):
+            out[i] = trend_weights(close.iloc[i - need:i + 1], **params).to_numpy()
+    return pd.DataFrame(out, index=close.index, columns=close.columns)
+
+
+def volatility_scale(returns: pd.Series, target: float, days: int = 126,
+                     floor: float = 0.0) -> pd.Series:
+    """Exposure in [floor, 1] that scales a return stream to ``target`` volatility.
+
+    Barroso and Santa-Clara (2015): momentum's own recent volatility predicts
+    its crashes. Capped at 1, so it only ever removes risk.
+    """
+    vol = returns.rolling(days, min_periods=days // 2).std() * np.sqrt(252)
+    return (target / vol).clip(lower=floor, upper=1.0).fillna(1.0)
+
+
+def split_name_weights(targets: pd.Series) -> Tuple[List[str], Dict[str, float]]:
+    """(names to exit, name -> weight) from one row of a target table."""
+    row = targets.dropna()
+    return list(row.index[row <= 0]), {s: float(w) for s, w in row[row > 0].items()}
