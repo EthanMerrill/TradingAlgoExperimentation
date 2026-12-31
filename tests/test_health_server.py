@@ -830,7 +830,7 @@ if __name__ == '__main__':
 class TestCheckAuthConstantTime(unittest.TestCase):
     def test_check_auth(self):
         import health_server
-        with patch.dict(os.environ, {'DASHBOARD_PASSWORD': 'pw\u00e9'}):
+        with patch.dict(os.environ, {'DASHBOARD_PASSWORD': 'pw\u00e9'}):  # pragma: allowlist secret
             self.assertTrue(health_server._check_auth('admin', 'pw\u00e9'))
             self.assertFalse(health_server._check_auth('admin', 'bad'))
             self.assertFalse(health_server._check_auth('root', 'pw\u00e9'))
@@ -840,7 +840,8 @@ class TestCheckAuthConstantTime(unittest.TestCase):
 
     def test_uses_compare_digest(self):
         import health_server
-        with patch.dict(os.environ, {'DASHBOARD_PASSWORD': 'pw'}), \
+        env = {'DASHBOARD_PASSWORD': 'pw'}  # pragma: allowlist secret
+        with patch.dict(os.environ, env), \
                 patch.object(health_server.hmac, 'compare_digest',
                              return_value=True) as cd:
             self.assertTrue(health_server._check_auth('admin', 'pw'))

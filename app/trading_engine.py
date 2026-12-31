@@ -50,10 +50,11 @@ _TERMINAL_ORDER_STATUSES = frozenset({
 
 # Statuses where an existing protective order CANNOT be promptly cancelled and
 # replaced:
-#   * 'held'           — order is queued for the next market open; the cancel
-#                        does not settle until the session opens, so the shares
-#                        stay reserved (`held_for_orders`) and a replacement is
-#                        rejected with 40310000.
+#   * 'held'           — while the market is closed the cancel does not settle,
+#                        so the shares stay reserved (`held_for_orders`) and a
+#                        replacement is rejected with 40310000. During regular
+#                        hours 'held' is the normal state of an OCO's stop leg
+#                        and it cancels with its sibling, so it does not block.
 #   * 'pending_cancel' — a cancel is already in flight; cancelling again fails
 #                        with 42210000 and the qty is still reserved.
 #   * 'pending_replace'— a replace is already in flight.
@@ -225,6 +226,19 @@ class TradingEngine:
         # watch record). Persisted via storage; loaded lazily on first resolve.
         self._unsettled_entries: Dict[str, Dict[str, Any]] = {}
         self._unsettled_loaded: bool = False
+        # Daily exit management (manage_open_positions): ET date being worked,
+        # symbols already handled that day, and the last attempt (minutes
+        # since the open).
+        self._exits_date: Optional[str] = None
+        self._exits_handled: set = set()
+        self._exits_last_attempt: Optional[float] = None
+        # symbol -> position side: opposite-signal exits found while the
+        # market was closed, executed after the next open. In memory only: a
+        # restart drops them, and the position keeps its stop.
+        self._deferred_opposite_exits: Dict[str, str] = {}
+        # symbol -> close order id: exits not confirmed filled in time,
+        # followed up by manage_open_positions until they fill or die.
+        self._exit_orders: Dict[str, str] = {}
 
     def set_positions_manager(self, manager: PositionsManager) -> None:
         """Inject a shared PositionsManager instance (single source of state)."""
@@ -1377,6 +1391,18 @@ class TradingEngine:
             symbol, existing_side
         )
 
+        if self._market_closed_for_exits():
+            # The stop's cancel would not settle until the open, so the exit
+            # would be rejected and the position left without a stop.
+            logger.info(
+                "Market closed — %s exit deferred to the next open; its stop "
+                "stays in place", symbol)
+            self._deferred_opposite_exits[symbol] = existing_side
+            return False
+
+        # A live stop/take-profit reserves the shares; free them first.
+        self._release_shares_for_exit(symbol, abs(existing.quantity))
+
         # Use the side-aware market close so the exit is persisted to the
         # order ledger, records the real fill price, and only marks the
         # position closed when the broker close succeeds.
@@ -1384,6 +1410,7 @@ class TradingEngine:
             return True
 
         logger.error("Failed to exit opposite position for %s", symbol)
+        self._restore_protection(existing)
         return False
 
     # -- position exit helpers ----------------------------------------------
@@ -1418,6 +1445,31 @@ class TradingEngine:
         # A long's stop sits BELOW entry; it is breached once the market
         # falls to (or past) it.
         return current <= stop
+
+    def _market_closed_for_exits(self) -> bool:
+        """True when protective orders must be left alone (market closed).
+
+        Outside regular hours a cancel is accepted but only settles at the
+        open: the shares stay reserved, the exit or replacement is rejected,
+        and the position ends up with no stop at all.
+        """
+        return (self.enforce_rth_entries and not self.dry_run
+                and not is_regular_trading_hours())
+
+    def _restore_protection(self, position: Position) -> bool:
+        """Re-place a position's stored stop/take-profit after a failed exit."""
+        stop = getattr(position, 'stop_loss_price', None)
+        take = getattr(position, 'take_profit_price', None)
+        if self.dry_run or not stop or not take:
+            return False
+        restored = self.place_oco_close_order(
+            position.symbol, abs(position.quantity), stop, take,
+            side=getattr(position, 'side', 'long'))
+        if not restored:
+            logger.error(
+                "🚨 %s may have NO stop: the exit failed and its protective "
+                "order could not be restored", position.symbol)
+        return restored
 
     def _release_shares_for_exit(self, symbol: str, shares: float) -> bool:
         """Free a position's shares so a market exit can be submitted.
@@ -1514,6 +1566,8 @@ class TradingEngine:
                 "Close order %s for %s not confirmed filled (status=%s) — "
                 "closing locally with estimated exit price",
                 order_id, symbol, fill_status)
+            if not self.dry_run:
+                self._exit_orders[symbol] = order_id
 
         if not self.dry_run:
             position.exit_reason = reason
@@ -1919,11 +1973,14 @@ class TradingEngine:
                     # `pending_cancel` order does not release the qty, so the
                     # replacement would be rejected and the position would be
                     # left unprotected.
+                    market_open = is_regular_trading_hours()
                     blockers = [
                         str(getattr(o, 'id', None) or '?')
                         for o in self._get_active_orders_for_symbol(symbol)
                         if _status_str(getattr(o, 'status', None))
                         in _UNREPLACEABLE_ORDER_STATUSES
+                        and not (market_open and
+                                 _status_str(getattr(o, 'status', None)) == 'held')
                     ]
                     if blockers:
                         logger.warning(
@@ -2294,8 +2351,10 @@ class TradingEngine:
             session_summary: Dictionary to store session summary
             current_positions: List of current positions
         Returns:
-            Updated session summary with orders placed
+            Updated session summary with orders placed. ``exits_failed`` lists
+            symbols whose exit or stop refresh did not go through.
         """
+        failed = session_summary.setdefault('exits_failed', [])
         # First pass: force-close positions that have exceeded max hold days.
         # This matches the backtest's max-hold-day exit for backtest/live parity.
         # Intraday positions are excluded — their exits are bar-engine-managed.
@@ -2304,7 +2363,9 @@ class TradingEngine:
         daily_positions = [
             p for p in current_positions
             if not getattr(p, 'intraday', False)
-            and not _strategy_is_portfolio(getattr(p, 'strategy_name', None))]
+            and not _strategy_is_portfolio(getattr(p, 'strategy_name', None))
+            # A close order is still working: replacing it risks a double exit.
+            and p.symbol not in self._exit_orders]
         now = datetime.now(timezone.utc)
         positions_to_close = []
         for position in daily_positions:
@@ -2316,6 +2377,9 @@ class TradingEngine:
                 if self._force_close_position(
                         session_summary, position, "max_hold_days"):
                     positions_to_close.append(position.symbol)
+                else:
+                    # The second pass puts a stop back on it.
+                    failed.append(position.symbol)
 
         # Second pass: update remaining open positions with new OCO orders.
         active_positions = [
@@ -2349,8 +2413,9 @@ class TradingEngine:
                     "$%.2f) — force closing instead of placing an invalid stop",
                     pos_side, position.symbol, float(new_stop),
                     float(current_price))
-                self._force_close_position(
-                    session_summary, position, "stop_loss_breached")
+                if not self._force_close_position(
+                        session_summary, position, "stop_loss_breached"):
+                    failed.append(position.symbol)
                 continue
 
             if self.dry_run:
@@ -2375,7 +2440,134 @@ class TradingEngine:
                     "Kept existing SL/TP for %s in storage — OCO refresh did "
                     "not succeed (intended stop $%.2f, take $%.2f)",
                     position.symbol, float(new_stop), float(new_take))
+                failed.append(position.symbol)
         return session_summary
+
+    # Retry failed exits every tick for this long after the open, then only
+    # every EXIT_SLOW_RETRY_MINUTES for the rest of the session.
+    EXIT_FAST_RETRY_MINUTES = 60.0
+    EXIT_SLOW_RETRY_MINUTES = 30.0
+
+    def has_unconfirmed_exits(self) -> bool:
+        """True while a submitted close order still needs following up."""
+        return bool(self._exit_orders)
+
+    def _follow_up_exits(self) -> bool:
+        """Check close orders that had not filled in time.
+
+        Filled: done. Dead without a full fill: the position is reopened
+        locally so it is exited or protected again. Still working (or not
+        pollable): left alone. Returns True if any position was reopened.
+        """
+        reopened = False
+        for symbol, order_id in list(self._exit_orders.items()):
+            try:
+                order = self.trading_client.get_order_by_id(order_id)
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                logger.warning(
+                    "Could not check close order %s for %s: %s",
+                    order_id, symbol, e)
+                continue
+            status = _status_str(getattr(order, 'status', None))
+            if status == 'filled':
+                logger.info("Close order %s for %s filled", order_id, symbol)
+                del self._exit_orders[symbol]
+            elif status in _TERMINAL_ORDER_STATUSES:
+                logger.error(
+                    "🚨 Close order %s for %s ended '%s' without a full fill "
+                    "— position is open again", order_id, symbol, status)
+                del self._exit_orders[symbol]
+                self._positions_manager.reopen_failed_close(symbol)
+                self._exits_handled.discard(symbol)
+                reopened = True
+        return reopened
+
+    def manage_open_positions(self, as_of: Optional[datetime] = None) -> Dict[str, Any]:
+        """Run the day's exits and stop/take-profit refresh after the open.
+
+        Called by the bar-loop worker each regular-hours tick until ``done``.
+        The overnight cycle cannot do this: cancels only settle once the
+        market opens. Executes deferred opposite-signal exits, max-hold and
+        breached-stop exits, then refreshes every remaining position's OCO.
+        Symbols that fail are retried on later ticks; handled ones are not
+        touched again that day.
+        """
+        from utils.calendar import to_eastern  # pylint: disable=import-outside-toplevel
+        summary: Dict[str, Any] = {
+            'orders_placed': 0, 'positions_exited': 0, 'errors': [],
+            'orders': [], 'exits_failed': [], 'done': True}
+        if self.dry_run or not is_regular_trading_hours(as_of):
+            return summary
+
+        minutes_open = self._minutes_since_open(as_of) or 0.0
+        today = to_eastern(as_of).date().isoformat()
+        if self._exits_date != today:
+            self._exits_date = today
+            self._exits_handled = set()
+            self._exits_last_attempt = None
+        reopened = self._follow_up_exits()
+        last = self._exits_last_attempt
+        waiting = (
+            minutes_open < float(getattr(
+                globalConfig, 'QUEUED_ENTRY_START_DELAY_MINUTES', 0) or 0)
+            or (last is not None
+                and minutes_open > self.EXIT_FAST_RETRY_MINUTES
+                and minutes_open - last < self.EXIT_SLOW_RETRY_MINUTES))
+        if waiting and not reopened:
+            summary['done'] = False
+            return summary
+        self._exits_last_attempt = minutes_open
+
+        try:
+            positions = self._positions_manager.get_and_reconcile_positions()
+        except PositionsFetchError as e:
+            logger.error("Exit management: broker positions unavailable: %s", e)
+            summary['errors'].append(str(e))
+            summary['done'] = False
+            return summary
+
+        pending = [p for p in positions or []
+                   if not p.closed and p.symbol not in self._exits_handled
+                   and p.symbol not in self._exit_orders]
+
+        exited, retry = set(), set()
+        for position in pending:
+            side = self._deferred_opposite_exits.get(position.symbol)
+            if side is None:
+                continue
+            if side == getattr(position, 'side', 'long'):
+                if not self._force_close_position(
+                        summary, position, "opposite_signal"):
+                    # Left for update_portfolio_orders below to re-protect.
+                    retry.add(position.symbol)
+                    if _strategy_is_portfolio(
+                            getattr(position, 'strategy_name', None)):
+                        self._restore_protection(position)
+                    continue
+                exited.add(position.symbol)
+        # Keep only the exits still to be done; the rest ran or are stale.
+        self._deferred_opposite_exits = {
+            s: d for s, d in self._deferred_opposite_exits.items() if s in retry}
+
+        self.update_portfolio_orders(
+            summary, [p for p in pending if p.symbol not in exited])
+        retry |= set(summary['exits_failed'])
+        self._exits_handled |= {p.symbol for p in pending} - retry
+
+        if self._exit_orders:
+            summary['done'] = False
+        if retry:
+            summary['done'] = False
+            logger.error(
+                "🚨 Exit or stop refresh failed for %s — will retry",
+                ', '.join(sorted(retry)))
+        if pending:
+            try:
+                self._positions_manager.persist_positions()
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                logger.error("Failed to persist positions after exits: %s", e)
+                summary['errors'].append(f"persist: {e}")
+        return summary
 
     def execute_rebalance_plan(self, plan: Any) -> Dict[str, Any]:
         """Carry out a ``portfolio`` strategy's RebalancePlan (RTH only).
@@ -3000,9 +3192,16 @@ class TradingEngine:
                 # filter for only open positions
                 open_positions = [
                     pos for pos in positions if not pos.closed]
-                self.update_portfolio_orders(session_summary, open_positions)
-                logger.info(
-                    "Updated existing (open) positions with new stop loss and take profit orders")
+                if self._market_closed_for_exits():
+                    logger.info(
+                        "Market closed — exits and stop/take-profit updates "
+                        "for %d position(s) run after the next open",
+                        len(open_positions))
+                else:
+                    self.update_portfolio_orders(
+                        session_summary, open_positions)
+                    logger.info(
+                        "Updated existing (open) positions with new stop loss and take profit orders")
 
             # Identify new buying opportunities
             if not backtest_results:

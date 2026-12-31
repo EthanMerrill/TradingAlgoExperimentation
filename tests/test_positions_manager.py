@@ -629,6 +629,15 @@ class TestCloseConfirmation(_Base):
         self.assertEqual(
             [x.symbol for x in self.manager.positions if x.closed], [])
 
+    def test_failed_close_reopens_at_once_with_original_metadata(self):
+        self._open_and_close()
+        self.manager.reopen_failed_close("AAPL")
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertFalse(pos.closed)
+        self.assertEqual((pos.stop_loss_price, pos.take_profit_price),
+                         (140.0, 160.0))
+        self.assertEqual(self.store.closed, [])
+
     def test_failed_write_retried_at_next_reconcile(self):
         self.store.fail_closed_save = True
         self.manager.open_position(_pos())
