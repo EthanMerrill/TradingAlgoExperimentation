@@ -34,7 +34,7 @@ app/
    `app/research/strategy_lab.py` before looking at results.
 2. Run the lab on a point-in-time panel. It charges costs, measures against
    T-bills and SPY, compares with shuffled scores, and counts every variant
-   tried. Results so far: [docs/strategy-research.md](docs/strategy-research.md).
+   tried. Results so far: [strategies](docs/strategy-research.md), [breadth, Turtle rules and allocation](docs/strategy-breadth-and-allocation.md).
 3. Put the live strategy in `app/strategies`, calling the same function, and
    add it to `strategies.enabled` with an allocation.
 4. Record what research expects in `config/strategy_expectations.json`. Once a
