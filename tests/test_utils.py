@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -50,6 +50,19 @@ class TestUtilityFunctions(unittest.TestCase):
         self.assertTrue(is_trading_day(datetime(2025, 6, 11)))   # Wednesday
         self.assertFalse(is_trading_day(datetime(2025, 6, 14)))  # Saturday
         self.assertFalse(is_trading_day(datetime(2025, 7, 4)))   # Independence
+
+    def test_today_is_the_new_york_date(self):
+        """Sunday 20:30 ET is Monday in UTC, but no session is on."""
+        class SundayEvening(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                now = datetime(2026, 11, 16, 1, 30, tzinfo=timezone.utc)
+                return (now.astimezone(tz) if tz
+                        else now.astimezone().replace(tzinfo=None))
+
+        with process_timezone("UTC"), \
+                patch('utils.datetime_.datetime', SundayEvening):
+            self.assertFalse(is_trading_day())
 
 
 class TestPerformanceMetrics(unittest.TestCase):

@@ -37,7 +37,7 @@ TEST_MODE_UNIVERSE_LIMIT = 50
 class TradingAlgorithm:
     """Main trading algorithm orchestrator."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.optimizer = StrategyOptimizer()
         self.trading_calendar = TradingCalendar()
         self.positions_manager = PositionsManager(
@@ -47,7 +47,7 @@ class TradingAlgorithm:
         # Inject shared PositionsManager so TradingAlgorithm and
         # TradingEngine operate on a single source of position state.
         self.trading_engine.set_positions_manager(self.positions_manager)
-        self.session_metadata = {
+        self.session_metadata: Dict[str, Any] = {
             'start_time': None,
             'end_time': None,
             'config': globalConfig.to_dict(),
@@ -82,7 +82,9 @@ class TradingAlgorithm:
         """Public accessor for the bar-loop worker (no private-state reach-in)."""
         return self._last_backtest_results
 
-    async def run_full_cycle(self, force_backtest: bool = False, dry_run: bool = False, test_mode: bool = False, run_session_only: bool = False, progress_cb=None) -> dict:
+    async def run_full_cycle(self, force_backtest: bool = False, dry_run: bool = False,
+                             test_mode: bool = False, run_session_only: bool = False,
+                             progress_cb=None) -> dict:
         """
         Run the complete trading algorithm cycle.
 
@@ -532,7 +534,7 @@ class TradingAlgorithm:
             self.trading_engine._strategy_budgets)
 
 
-async def main():
+async def main() -> Dict[str, Any]:
     """Main entry point."""
     parser = argparse.ArgumentParser(description='Trading Algorithm')
     parser.add_argument('--force-backtest', action='store_true',

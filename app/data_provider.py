@@ -6,14 +6,16 @@ import logging
 import re
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional
 
-import numpy as np
 import pandas as pd
 from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.requests import StockBarsRequest, StockSnapshotRequest
 from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
+from alpaca.common.enums import Sort
 from alpaca.trading.client import TradingClient
+from alpaca.trading.enums import QueryOrderStatus
+from alpaca.trading.requests import GetOrdersRequest
 from alpaca.data.enums import Adjustment
 
 from config import globalConfig  # type: ignore
@@ -301,7 +303,7 @@ class DataProvider:
             if timeframe:
                 tf = _parse_timeframe(timeframe)
             else:
-                tf = TimeFrame(1, cast(TimeFrameUnit, TimeFrameUnit.Day))
+                tf = TimeFrame(1, TimeFrameUnit.Day)
 
             adj = adjustment if adjustment is not None else Adjustment.ALL
 
@@ -373,10 +375,8 @@ class DataProvider:
                 symbol = getattr(position, 'symbol', None)
                 qty_raw = getattr(position, 'qty', 0)
                 qty = float(qty_raw) if qty_raw else 0.0
-                # Alpaca returns positive qty for both longs and shorts;
-                # negate for shorts so that qty < 0 implies a short position.
-                pos_side = getattr(position, 'side', 'long')
-                if str(pos_side).lower() == 'short':
+                # Guarantee qty < 0 for shorts whichever sign the API used.
+                if _lower_str(getattr(position, 'side', 'long')) == 'short':
                     qty = -abs(qty)
                 market_value = getattr(position, 'market_value', 0)
                 avg_entry_price = getattr(position, 'avg_entry_price', 0)
@@ -420,9 +420,8 @@ class DataProvider:
         try:
             if self.trading_client is None:
                 return None
-            from alpaca.trading.requests import GetOrdersRequest
-            request = GetOrdersRequest(status='all', after=after, limit=limit,
-                                       direction='desc')
+            request = GetOrdersRequest(status=QueryOrderStatus.ALL, after=after, limit=limit,
+                                       direction=Sort.DESC)
             orders = self.trading_client.get_orders(filter=request) or []
             out = []
             for order in orders:
@@ -455,13 +454,11 @@ class DataProvider:
                 logger.error("Trading client not available")
                 return pd.DataFrame()
 
-            from alpaca.trading.requests import GetOrdersRequest
-
             request = GetOrdersRequest(
-                status='closed',
+                status=QueryOrderStatus.CLOSED,
                 symbols=[symbol],
                 limit=limit,
-                direction='desc'
+                direction=Sort.DESC
             )
             orders = self.trading_client.get_orders(filter=request)
 
@@ -720,10 +717,10 @@ class DataProvider:
                         'tradable': asset.tradable
                     })
 
-            # UNCOMMENT WHEN DONE TESTING TEMP
             df = pd.DataFrame(universe_data)
             logger.info(
-                "Returning universe of %d stocks after price filtering (min price: $%s)", len(df), globalConfig.MIN_PRICE)
+                "Returning universe of %d stocks after price filtering (min price: $%s)",
+                len(df), globalConfig.MIN_PRICE)
             return df
 
         except Exception as e:
@@ -898,7 +895,7 @@ class DataProvider:
                 return None
 
             snapshot = snapshots[symbol]
-            result = {
+            result: Dict[str, Any] = {
                 'symbol': symbol,
                 'timestamp': datetime.now()
             }
@@ -1002,26 +999,6 @@ class DataProvider:
         finally:
             time.sleep(self._rate_limit_delay)
 
-    # def get_historical_data(self, symbol: str, days_back: int = 30) -> Optional[pd.DataFrame]:
-    #     """
-    #     Get historical data for a single symbol - wrapper for compatibility with tests.
-
-    #     Args:
-    #         symbol: Stock symbol to get data for
-    #         days_back: Number of days back to fetch data
-
-    #     Returns:
-    #         DataFrame with historical data or None if failed
-    #     """
-    #     try:
-    #         end_date = datetime.now() - timedelta(minutes=20)
-    #         start_date = end_date - timedelta(days=days_back)
-    #         result = self.get_single_stock_bars(symbol, start_date, end_date)
-    #         return result if not result.empty else None
-    #     except Exception as e:
-    #         logger.error("Error getting historical data for %s: %s", symbol, e)
-    #         return None
-
     def get_current_price(self, symbol: str) -> Optional[float]:
         """
         Get current price for a symbol - wrapper for compatibility with tests.
@@ -1087,15 +1064,13 @@ class DataProvider:
                     "Trading client not available — cannot fetch open orders")
                 return pd.DataFrame()
 
-            from alpaca.trading.requests import GetOrdersRequest
-
-            # Use status='all' to include HELD orders (orders submitted
+            # Use status 'all' to include HELD orders (orders submitted
             # while the market is closed).  We filter out closed/cancelled/
             # rejected orders client-side.
             request = GetOrdersRequest(
-                status='all',
+                status=QueryOrderStatus.ALL,
                 limit=500,
-                direction='desc',
+                direction=Sort.DESC,
             )
             orders = self.trading_client.get_orders(filter=request)
 
@@ -1199,10 +1174,8 @@ class DataProvider:
             logger.error("Trading client not available — cannot fetch orders")
             return pd.DataFrame()
         try:
-            from alpaca.trading.requests import GetOrdersRequest
-
             request = GetOrdersRequest(
-                status='all', limit=500, direction='desc')
+                status=QueryOrderStatus.ALL, limit=500, direction=Sort.DESC)
             orders = self.trading_client.get_orders(filter=request)
             _resolved = {'filled', 'canceled', 'cancelled', 'expired',
                          'rejected', 'suspended', 'pending_cancel',

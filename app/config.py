@@ -213,7 +213,8 @@ class Config:
         self.ENVIRONMENT: str = os.getenv('ENVIRONMENT', 'dev').lower()
         if self.ENVIRONMENT not in ENVIRONMENTS:
             print(
-                f"Warning: Invalid ENVIRONMENT value '{self.ENVIRONMENT}'. Must be 'dev', 'qa', or 'prod'. Defaulting to 'dev'.")
+                f"Warning: Invalid ENVIRONMENT value '{self.ENVIRONMENT}'. "
+                "Must be 'dev', 'qa', or 'prod'. Defaulting to 'dev'.")
             self.ENVIRONMENT = 'dev'
 
         required_vars = _CREDENTIAL_VARS[self.ENVIRONMENT]
@@ -275,7 +276,8 @@ class Config:
             f"Info: Backtest results retention = "
             f"{self.BACKTEST_RESULTS_RETENTION_DAYS} day(s)")
         print(
-            f"Info: KEEP_ALIVE = {self.KEEP_ALIVE}, HEALTH_PORT = {self.HEALTH_PORT}, SCHEDULE_TIME = {self.SCHEDULE_TIME or '(disabled)'}")
+            f"Info: KEEP_ALIVE = {self.KEEP_ALIVE}, HEALTH_PORT = {self.HEALTH_PORT}, "
+            f"SCHEDULE_TIME = {self.SCHEDULE_TIME or '(disabled)'}")
         if loaded:
             print(f"Info: Loaded configuration from {config_file}")
 
@@ -289,9 +291,11 @@ class Config:
             with open(config_file, 'r', encoding='utf-8') as f:
                 return json.load(f), True
         except FileNotFoundError as e:
-            problem, cause = f"Configuration file {config_file} not found", e
+            problem = f"Configuration file {config_file} not found"
+            cause: Exception = e
         except json.JSONDecodeError as e:
-            problem, cause = f"Invalid JSON in {config_file}: {e}", e
+            problem = f"Invalid JSON in {config_file}: {e}"
+            cause = e
         if self.ENVIRONMENT == 'prod':
             raise ConfigError(
                 f"{problem}. Refusing to run prod on default values.") from cause
@@ -395,6 +399,7 @@ class Config:
             'min_price': self.MIN_PRICE,
             'max_price': self.MAX_PRICE
         }
+
 
 # Global configuration instance
 # Only instantiate after class definition is complete

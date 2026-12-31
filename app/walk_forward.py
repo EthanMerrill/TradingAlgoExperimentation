@@ -9,7 +9,6 @@ estimate of strategy quality than pure in-sample grid search.
 import asyncio
 import functools
 import logging
-import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -19,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from config import globalConfig  # type: ignore
-from strategies.base import Strategy
+from strategies.base import BacktestResult, Strategy
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +73,8 @@ class WalkForwardResult:
     oos_win_rate: float = 0.0
     oos_num_trades: int = 0
     oos_calmar_ratio: float = 0.0
+    # Median placebo p-value; None for strategies without a placebo test.
+    oos_placebo_p: Optional[float] = None
 
     # Best parameters from most recent profitable OOS window (or IS fallback)
     best_rsi_period: Optional[int] = None
@@ -102,15 +103,12 @@ class WalkForwardResult:
         """Number of windows with profitable OOS performance."""
         return sum(1 for w in self.windows if w.oos_profitable)
 
-    def to_backtest_result(self):
+    def to_backtest_result(self) -> BacktestResult:
         """Convert walk-forward result to BacktestResult for downstream consumers.
 
         Maps aggregate OOS metrics into the BacktestResult schema so that
         trading_engine.py and positions.py need no changes.
         """
-        # Lazy import to avoid circular dependency at module level.
-        from strategies.base import BacktestResult  # pylint: disable=import-outside-toplevel
-
         return BacktestResult(
             symbol=self.symbol,
             total_return=self.oos_total_return,
@@ -524,7 +522,7 @@ class WalkForwardValidator:
         if not params:
             params = {"direction": direction}
 
-        strategy = getattr(self.optimizer, "strategy", None)
+        strategy: Any = getattr(self.optimizer, "strategy", None)
         real_strategy = isinstance(strategy, Strategy)
         if not real_strategy:
             # Legacy/mock optimizer without a strategy — reconstruct the RSI
@@ -664,7 +662,7 @@ class WalkForwardValidator:
         # params dict is empty).
         optimized = [w for w in wf_windows if w.is_optimized]
         if optimized:
-            keys = []
+            keys: List[Tuple[Any, ...]] = []
             for w in optimized:
                 params_key = dict(w.best_params or {})
                 if params_key:

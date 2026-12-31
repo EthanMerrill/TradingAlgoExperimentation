@@ -7,12 +7,15 @@ from datetime import date as _date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple, TypeVar, overload
 
 import pandas as pd
-from dateutil import parser  # noqa: F401 — kept for caller compatibility
+import pytz
+from dateutil import parser
 from dateutil.easter import easter
 
 logger = logging.getLogger(__name__)
 
 _T = TypeVar('_T')
+
+US_EASTERN = pytz.timezone("US/Eastern")
 
 
 @overload
@@ -247,11 +250,11 @@ def get_session(d: Any) -> Optional[Session]:
 
 
 def is_trading_day(date: Optional[datetime] = None) -> bool:
-    """True if the NYSE has a session on ``date`` (default: today).
+    """True if the NYSE has a session on ``date`` (default: today in New York).
 
     Uses Alpaca's calendar when available, otherwise built-in NYSE rules
     (Columbus/Veterans Day are open; Good Friday is closed).
     """
     if date is None:
-        date = datetime.now()
+        date = datetime.now(US_EASTERN)
     return get_session(date) is not None

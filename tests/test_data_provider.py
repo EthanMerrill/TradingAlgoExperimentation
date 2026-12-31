@@ -15,6 +15,7 @@ import pandas as pd
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'app'))
 
 from alpaca.data.enums import Adjustment  # noqa: E402
+from alpaca.trading.enums import PositionSide  # noqa: E402
 from data_provider import DataProvider  # noqa: E402
 from indicators import TechnicalIndicators  # noqa: E402
 
@@ -376,6 +377,30 @@ class TestDataProvider(unittest.TestCase):
 
     @patch('data_provider.globalConfig')
     @patch('data_provider.time.sleep')
+    def test_short_positions_are_negative_for_enum_sides(
+            self, _mock_sleep, mock_config):
+        """The SDK returns a PositionSide enum, whose str() is not 'short'."""
+        mock_config.get_alpaca_config.return_value = self.mock_config
+        mock_config.PAPER_TRADE = True
+        mock_config.API_RATE_LIMIT_DELAY = 0.0
+
+        def position(symbol, qty, side):
+            return Mock(symbol=symbol, qty=qty, side=side, market_value='1',
+                        avg_entry_price='1', unrealized_pl='0',
+                        unrealized_plpc='0', current_price='1')
+
+        with patch('data_provider.StockHistoricalDataClient'), \
+                patch('data_provider.TradingClient') as mock_trade:
+            mock_trade.return_value.get_all_positions.return_value = [
+                position('UNSIGNED', '10', PositionSide.SHORT),
+                position('SIGNED', '-10', PositionSide.SHORT),
+                position('LONG', '10', PositionSide.LONG)]
+            df = DataProvider().get_current_positions_df()
+        self.assertEqual(dict(zip(df['symbol'], df['qty'])),
+                         {'UNSIGNED': -10.0, 'SIGNED': -10.0, 'LONG': 10.0})
+
+    @patch('data_provider.globalConfig')
+    @patch('data_provider.time.sleep')
     def test_get_current_positions_raise_on_error(self, _mock_sleep, mock_config):
         """API failures are an empty frame by default but propagate when the
         caller (position reconcile) must tell failure from 'no positions'."""
@@ -632,6 +657,7 @@ class TestDataProvider(unittest.TestCase):
 
             mock_client.get.assert_not_called()
             self.assertEqual(list(df['symbol']), ['AAPL'])
+
 
 class TestDataProviderOrderHistory(unittest.TestCase):
     """Test cases for the DataProvider order history methods."""
@@ -1029,7 +1055,6 @@ class TestTechnicalIndicators(unittest.TestCase):
             self.assertTrue(all(0 <= val <= 100 for val in valid_k))
         if len(valid_d) > 0:
             self.assertTrue(all(0 <= val <= 100 for val in valid_d))
-
 
 
 if __name__ == '__main__':
