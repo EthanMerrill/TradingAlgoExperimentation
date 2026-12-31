@@ -52,6 +52,7 @@ const STRATEGY_LABELS = {
     'rvol_orb': { label: 'RVOL ORB', cls: 'badge-strategy-rvol' },
     'leveraged_flow_portfolio': {
         label: 'Leveraged Flow', cls: 'badge-strategy-rvol' },
+    'etf_rotation': { label: 'ETF Rotation', cls: 'badge-strategy-momentum' },
     'momentum_rank': { label: 'Momentum Rank', cls: 'badge-strategy-momentum' },
     'unattributed': { label: 'Unattributed', cls: 'badge-strategy-unattributed' },
 };

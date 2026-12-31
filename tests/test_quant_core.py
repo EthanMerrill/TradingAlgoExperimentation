@@ -154,4 +154,4 @@ class TestLabStatistics:
     def test_first_day_loss_counts_as_drawdown(self):
         r = self.noise(1)
         r.iloc[0] = -0.5
-        assert describe(r, self.noise(2))["max_dd"] >= 0.5
+        assert describe(r, self.noise(2), r * 0)["max_dd"] >= 0.5

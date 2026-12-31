@@ -86,6 +86,7 @@ def _lower(value: object) -> str:
 STRATEGY_ORDER_CODES = {
     "rsi_mean_reversion": "RSI",
     "momentum_rank": "MR",
+    "etf_rotation": "ETF",
     "leveraged_flow_portfolio": "LFP",
     "leveraged_etf_rebalance": "LER",
 }
