@@ -70,6 +70,8 @@ def test_mutable_defaults_are_not_shared():
     ("trading.paper_trade", "false"),           # truthy string
     ("trading.halted", "true"),                 # was silently ignored
     ("trading.intraday_exit_time", "25:00"),
+    ("trading.drawdown_baseline_date", "2999-01-01"),  # would hide any drawdown
+    ("trading.drawdown_baseline_date", "yesterday"),
     ("backtesting.n_jobs", 0),
     ("rsi_optimization.period_range.step", 0),
     ("rsi_optimization.lower_range.start", 90),

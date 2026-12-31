@@ -10,6 +10,9 @@ entries until a human steps in: once the account is all cash its equity cannot
 recover by itself. With DRAWDOWN_SELF_RECOVERY on, exposure shrinks as the
 drawdown grows and a breach halts entries for a cooling-off period only (see
 ``execution.drawdown``). ``exposure_multiplier`` is 1.0 in the default mode.
+
+After reviewing a halt, set DRAWDOWN_BASELINE_DATE to measure the drawdown from
+that day on. The limit itself stays in force.
 """
 import logging
 import os
@@ -175,7 +178,7 @@ class RiskGuard:
         """Default mode: halt while equity is too far below its high."""
         max_dd = float(self._cfg('MAX_DRAWDOWN_HALT_PCT', 0.15))
         values = [v for row in self._history_rows(_HISTORY_LIMIT)
-                  if (v := self._row_equity(row))]
+                  if (v := self._row_equity(row)) and self._counts(_row_date(row))]
         if not values:
             return None
         hwm = max(max(values), equity)
@@ -234,8 +237,19 @@ class RiskGuard:
             day = _row_date(row)
             if day is None:
                 raise RuntimeError("session history has an undated equity row")
-            history.append((day, value))
+            if self._counts(day):
+                history.append((day, value))
         return history
+
+    def _counts(self, day: Optional[date]) -> bool:
+        """False for equity recorded before DRAWDOWN_BASELINE_DATE.
+
+        An undated row counts: the drawdown may be overstated, never hidden.
+        """
+        baseline = self._cfg('DRAWDOWN_BASELINE_DATE', None)
+        if not isinstance(baseline, str) or day is None:
+            return True
+        return day >= date.fromisoformat(baseline)
 
     @staticmethod
     def _row_equity(row: Any) -> Optional[float]:
