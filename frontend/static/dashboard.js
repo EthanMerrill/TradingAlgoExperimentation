@@ -541,6 +541,7 @@ function switchTab(tabName) {
     }
     if (tabName === 'performance' && (!perfLoaded || !perfHasData)) {
         fetchStrategyPerformance();
+        fetchEvaluation();
     }
     if (tabName === 'activity' && (!runsLoaded || runsData.length === 0)) {
         fetchRuns();
@@ -669,6 +670,62 @@ async function fetchStrategyPerformance() {
         console.error('Failed to fetch /api/strategy-performance:', err);
         perfErrorMsg('Failed to load performance data.');
     }
+}
+
+// ── Weekly evaluation panel (live vs expected, recommended weights) ──
+
+const EVAL_STATUS = {
+    healthy: { label: 'Healthy', cls: 'ok' },
+    watch: { label: 'Watch', cls: 'warn' },
+    degraded: { label: 'Degraded', cls: 'err' },
+    insufficient_data: { label: 'Not enough data', cls: 'muted' },
+};
+
+async function fetchEvaluation() {
+    const panel = document.getElementById('eval-panel');
+    if (!panel) return;
+    try {
+        const resp = await fetch(apiUrl('/api/evaluation?weeks=1'));
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || resp.status);
+        renderEvaluation(panel, (data.weeks || [])[0]);
+    } catch (err) {
+        console.error('Failed to fetch /api/evaluation:', err);
+        panel.innerHTML = '<div class="empty-msg">Failed to load the weekly evaluation.</div>';
+    }
+}
+
+function evalPct(value, digits) {
+    return value == null ? '—' : (Number(value) * 100).toFixed(digits) + '%';
+}
+
+function renderEvaluation(panel, week) {
+    setText('eval-week', week ? week.iso_week + ' · ' + week.mode + ' mode' : '');
+    if (!week) {
+        panel.innerHTML = '<div class="empty-msg">No weekly evaluation yet.</div>';
+        return;
+    }
+    const rows = week.strategies.map(function (s) {
+        const status = EVAL_STATUS[s.status] || { label: s.status, cls: 'muted' };
+        const info = strategyInfo(s.strategy_name);
+        const cells = [
+            escapeHtml(info ? info.label : s.strategy_name),
+            '<span class="status-badge ' + status.cls + '" title="' +
+                escapeHtml(s.reason || '') + '">' + escapeHtml(status.label) + '</span>',
+            s.n_trades + (s.n_excluded ? ' (+' + s.n_excluded + ' excluded)' : ''),
+            evalPct(s.win_rate, 0) + ' / ' + evalPct(s.expected_win_rate, 0),
+            evalPct(s.mean_return, 2) + ' / ' + evalPct(s.expected_mean_return, 2),
+            evalPct(s.base_weight, 1),
+            evalPct(s.recommended_weight, 1),
+            evalPct(s.applied_weight, 1),
+        ];
+        return '<tr><td>' + cells.join('</td><td>') + '</td></tr>';
+    });
+    const heads = ['Strategy', 'Status', 'Trades', 'Win rate (live / expected)',
+        'Avg trade (live / expected)', 'Base weight', 'Recommended', 'Applied'];
+    panel.innerHTML = '<table class="eval-table"><thead><tr><th>' +
+        heads.join('</th><th>') + '</th></tr></thead><tbody>' +
+        rows.join('') + '</tbody></table>';
 }
 
 function renderPerformance(strategies) {
@@ -893,7 +950,10 @@ async function fetchHealth() {
         if (runKey && runKey !== lastHealthRunKey) {
             lastHealthRunKey = runKey;
             if (runsLoaded) fetchRuns();
-            if (perfLoaded) fetchStrategyPerformance();
+            if (perfLoaded) {
+                fetchStrategyPerformance();
+                fetchEvaluation();
+            }
         }
     } catch (err) {
         console.error('Failed to fetch /health:', err);
@@ -1368,7 +1428,7 @@ function renderJobsTable(rows) {
 }
 
 function escapeHtml(s) {
-    return String(s).replace(/[&<>"] /g, function (c) {
+    return String(s).replace(/[&<>"]/g, function (c) {
         return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] || c;
     });
 }
