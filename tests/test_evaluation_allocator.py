@@ -9,10 +9,13 @@ import pandas as pd
 import pytest
 
 from evaluation import allocator
+from evaluation.performance import collect_trades
 from evaluation.runner import iso_week, run_weekly_evaluation
 from evaluation.settings import EvaluationSettings
 from evaluation_fakes import (
-    MOM, RSI, FakeStorage, make_config, snapshot_row, trade_history, write_expectations)
+    MOM, RSI, FakeStorage, make_config, snapshot_row, trade_history, trade_row,
+    write_expectations)
+from storage.backend import trim_entry_id
 
 BASE = {RSI: 0.75, MOM: 0.25}
 NO_RETURNS = pd.DataFrame()
@@ -245,3 +248,10 @@ def test_zero_limit_on_every_strategy_means_no_capital():
             patch.object(trading_engine, "storage", FakeStorage()):
         budgets = trading_engine.TradingEngine._strategy_budgets(Mock(), 1000.0)
     assert budgets == {RSI: 0.0}
+
+
+def test_partial_sales_are_not_scored_as_trades():
+    row = trade_row(0.3, date(2026, 6, 1))
+    trim = {**row, "entry_client_order_id": trim_entry_id("MR_A-BUY-1", "o9")}
+    trades = collect_trades([row, trim], MONDAY)
+    assert len(trades.trades[RSI]) == 1 and not trades.excluded

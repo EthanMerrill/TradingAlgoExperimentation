@@ -8,6 +8,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 import numpy as np
 import pandas as pd
 
+from storage.backend import is_trim_row
+
 UNATTRIBUTED = "unattributed"
 # Stored and recomputed trade returns must agree to within this.
 _RETURN_TOLERANCE = 0.005
@@ -69,10 +71,13 @@ def collect_trades(rows: Iterable[Mapping[str, Any]], before: date) -> TradeSet:
 
     Trades broken by bookkeeping are counted under a reason, never scored: no
     exit date or price, an ESTIMATED exit price, or a stored return that
-    contradicts the prices.
+    contradicts the prices. Partial sales are skipped: a rebalance trims
+    winners, so counting them as round trips would inflate the win rate.
     """
     out = TradeSet()
     for row in rows:
+        if is_trim_row(row):
+            continue
         name = str(row.get("strategy_name") or UNATTRIBUTED)
         exit_date = _utc_date(row.get("exit_date"))
         if exit_date is not None and exit_date >= before:

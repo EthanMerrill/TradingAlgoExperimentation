@@ -44,7 +44,7 @@ _LEGACY_ENTRY_ATTRIBUTION = {
     "ea4156b9-84a2-45f9-b0f7-117d74dc0acd": "momentum_rank",  # KIM
     "43cfd7e9-58f7-45e5-b557-7c88af0635eb": "momentum_rank",  # STM
 }
-from storage.backend import closed_trade_key
+from storage.backend import closed_trade_key, trim_entry_id
 from utils import parse_dt
 
 logger = logging.getLogger(__name__)
@@ -1150,8 +1150,8 @@ class PositionsManager:
             "realized_return": _realized_return(
                 position.side, position.entry_price, exit_price),
             "exit_reason": reason, "exit_price_estimated": False,
-            "entry_client_order_id":
-                f"{position.client_order_id or position.symbol}:trim:{order_id}",
+            "entry_client_order_id": trim_entry_id(
+                position.client_order_id or position.symbol, order_id),
             "exit_order_id": order_id,
         })
         self._flush_unsaved_trims()

@@ -150,6 +150,9 @@ CLOSED_TRADE_FIELDS = [
 ]
 
 
+_TRIM_MARK = ":trim:"
+
+
 def closed_trade_key(trade: Mapping[str, Any]) -> str:
     """Stable dedup key for a closed trade.
 
@@ -173,6 +176,19 @@ def closed_trade_key(trade: Mapping[str, Any]) -> str:
             entry_txt = ""
     return "%s|%s|%s" % (trade.get("symbol"), trade.get("side") or "long",
                          entry_txt)
+
+
+def trim_entry_id(entry_id: Any, exit_order_id: Any) -> str:
+    """``entry_client_order_id`` of a partial sale's closed_trades row.
+
+    Unique per exit order, which keeps the row apart from the final close.
+    """
+    return f"{entry_id}{_TRIM_MARK}{exit_order_id}"
+
+
+def is_trim_row(trade: Mapping[str, Any]) -> bool:
+    """True for a partial sale; the position it came from stayed open."""
+    return _TRIM_MARK in str(trade.get("entry_client_order_id") or "")
 
 
 def _safe_round(value: Any, ndigits: int = 2) -> Any:
