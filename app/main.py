@@ -11,6 +11,7 @@ import threading
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
+import session_recorder
 from data_provider import data_provider
 from storage import storage
 from positions import PositionsFetchError, PositionsManager
@@ -22,6 +23,12 @@ from utils import TradingCalendar, setup_logging, utc_now
 
 from config import globalConfig  # type: ignore
 from health_server import start_health_server
+from workers import (
+    bar_loop_worker,
+    daily_scheduler,
+    finish_cycle_job,
+    run_triggered_cycles,
+)
 
 logger = logging.getLogger(__name__)
 TEST_MODE_UNIVERSE_LIMIT = 50
@@ -513,436 +520,16 @@ class TradingAlgorithm:
         """
         return self._load_recent_backtest_results(max_age_seconds=None)
 
-    async def _save_session_results(self, dryRun: bool, account_info: Dict[str, Any], backtest_results: List, trading_summary: dict):
-        """Save session results and metadata."""
-        try:
-            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-
-            # Save session metadata
-            self.session_metadata['backtest_count'] = len(backtest_results)
-            self.session_metadata['portfolio_value'] = account_info.get(
-                'equity', 0)
-            self.session_metadata['long_market_value'] = account_info.get(
-                'long_market_value', 0)
-            self.session_metadata['short_market_value'] = account_info.get(
-                'short_market_value', 0)
-            self.session_metadata['dry_run'] = dryRun
-            # Flatten trading_summary into individual columns
-            for key, value in trading_summary.items():
-                self.session_metadata[f'trading_{key}'] = value
-
-            storage.save_metadata(
-                self.session_metadata, timestamp)
-
-            # Per-strategy end-of-day performance snapshot (Phase: multi-
-            # strategy attribution). One row per strategy per day, upserted.
-            self._save_strategy_performance_snapshot(account_info)
-
-        except (ValueError, TypeError, KeyError) as e:
-            logger.error("Error saving session results: %s", e)
-
-    # ------------------------------------------------------------------
-    # Per-strategy daily performance snapshots
-    # ------------------------------------------------------------------
-
-    def _build_strategy_performance_records(
-        self, account_info: Dict[str, Any],
-    ) -> List[Dict[str, Any]]:
-        """Build one performance record per enabled strategy for today.
-
-        Combines the account equity with per-strategy capital budgets
-        (allocation) and per-strategy position attribution from the in-memory
-        position book:
-
-          * open_market_value — Σ current_price × |quantity| over open positions
-          * unrealized_pnl    — Σ (current − entry) × quantity (negative qty =
-                                short, so the sign works out naturally)
-          * realized_pnl      — Σ realized_return × entry_price × |quantity|
-                                over closed positions in the book
-
-        Strategies with no positions still get a row (zero P&L) so the daily
-        series never has gaps for an enabled strategy.
-        """
-        equity = float(account_info.get('equity', 0.0) or 0.0)
-        enabled = list(getattr(globalConfig, 'STRATEGIES_ENABLED', None)
-                       or ['rsi_mean_reversion'])
-        budgets = self.trading_engine._strategy_budgets(equity)
-        alloc = getattr(globalConfig, 'STRATEGY_ALLOCATION', None) or {}
-
-        open_by_strategy: Dict[str, List] = {}
-        for pos in (self.positions_manager.positions or []):
-            if getattr(pos, 'closed', False):
-                continue
-            open_by_strategy.setdefault(
-                getattr(pos, 'strategy_name', 'rsi_mean_reversion'), []).append(pos)
-
-        realized_by_strategy: Dict[str, float] = {}
-        for pos in (self.positions_manager.positions or []):
-            if not getattr(pos, 'closed', False):
-                continue
-            ret = getattr(pos, 'realized_return', None)
-            if ret is None:
-                continue
-            name = getattr(pos, 'strategy_name', 'rsi_mean_reversion')
-            try:
-                realized_by_strategy[name] = (
-                    realized_by_strategy.get(name, 0.0)
-                    + float(ret) * float(pos.entry_price)
-                    * abs(float(pos.quantity)))
-            except (TypeError, ValueError):
-                continue
-
-        records: List[Dict[str, Any]] = []
-        for name in enabled:
-            open_positions = open_by_strategy.get(name, [])
-            market_value = 0.0
-            unrealized = 0.0
-            for pos in open_positions:
-                try:
-                    qty = float(pos.quantity)
-                    market_value += float(pos.current_price) * abs(qty)
-                    unrealized += (float(pos.current_price)
-                                   - float(pos.entry_price)) * qty
-                except (TypeError, ValueError, AttributeError):
-                    continue
-            weight = alloc.get(name)
-            try:
-                weight = float(weight) if weight is not None else None
-            except (TypeError, ValueError):
-                weight = None
-            records.append({
-                'snapshot_date': datetime.now().strftime('%Y-%m-%d'),
-                'strategy_name': name,
-                'equity': equity,
-                'allocation_weight': weight,
-                'budget_notional': budgets.get(name),
-                'open_positions': len(open_positions),
-                'open_market_value': market_value,
-                'unrealized_pnl': unrealized,
-                'realized_pnl': realized_by_strategy.get(name, 0.0),
-            })
-        return records
-
-    def _save_strategy_performance_snapshot(
-            self, account_info: Dict[str, Any]) -> None:
-        """Persist today's per-strategy performance snapshot (best-effort)."""
-        try:
-            records = self._build_strategy_performance_records(account_info)
-            if not records:
-                return
-            snapshot_date = datetime.now().strftime('%Y-%m-%d')
-            saved = storage.save_strategy_performance(
-                records, snapshot_date)
-            if saved:
-                logger.info(
-                    "📊 Saved strategy performance snapshot (%d strategies, %s)",
-                    len(records), snapshot_date)
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            logger.warning(
-                "Strategy performance snapshot failed (non-fatal): %s", e)
-
-
-def _daily_scheduler(schedule_time: str, shared_state: dict, algorithm: 'TradingAlgorithm'):
-    """Background thread that triggers a trading cycle at a fixed time each day.
-
-    Waits until the next occurrence of *schedule_time* (HH:MM in Eastern),
-    then sets the trigger_event.  Repeats every 24 hours.
-    """
-    import time as _time
-
-    logger.info(
-        "⏰ Daily scheduler started — will trigger at %s ET each day", schedule_time)
-
-    while True:
-        try:
-            now = datetime.now()
-            hour, minute = map(int, schedule_time.split(':'))
-            target = now.replace(hour=hour, minute=minute,
-                                 second=0, microsecond=0)
-            if target <= now:
-                target += timedelta(days=1)
-
-            wait_seconds = (target - now).total_seconds()
-            logger.info(
-                "⏰ Next scheduled run: %s ET (in %.1f hours)",
-                target.strftime('%Y-%m-%d %H:%M'), wait_seconds / 3600,
-            )
-
-            # Sleep in 60-second chunks so we remain responsive to shutdown
-            while wait_seconds > 0:
-                chunk = min(wait_seconds, 60)
-                _time.sleep(chunk)
-                wait_seconds -= chunk
-                # If a manual trigger is already in progress, skip this tick
-                if shared_state.get('cycle_running', False):
-                    logger.info(
-                        "⏰ Skipping scheduled trigger — a cycle is already running")
-                    break
-            else:
-                # Timer expired cleanly — fire the trigger
-                if not shared_state.get('cycle_running', False):
-                    logger.info(
-                        "⏰ Scheduled time reached — triggering daily cycle")
-                    shared_state['cycle_flags'] = {}
-                    trigger = shared_state.get('trigger_event')
-                    if trigger:
-                        trigger.set()
-        except Exception as e:
-            logger.error("Scheduler error: %s", e)
-            _time.sleep(60)  # back off on error
-
-
-def _make_job_progress_cb(job_id):
-    """Build a progress callback for a background job (None if no job)."""
-    if not job_id:
-        return None
-    # pylint: disable=import-outside-toplevel
-    from jobs import job_manager
-    return job_manager.make_progress_callback(job_id)
-
-
-def _mark_job_running(job_id: Optional[str]) -> None:
-    if not job_id:
-        return
-    # pylint: disable=import-outside-toplevel
-    from jobs import job_manager
-    job_manager.mark_running(job_id)
-
-
-def _finish_job(job_id: Optional[str], success: bool,
-                result_summary: Optional[dict] = None,
-                error: Optional[str] = None) -> None:
-    if not job_id:
-        return
-    # pylint: disable=import-outside-toplevel
-    from jobs import job_manager
-    job_manager.finish_job(job_id, success,
-                           result_summary=result_summary, error=error)
-
-
-def _finish_initial_job_if_any(shared_state: dict, session_result: dict) -> None:
-    """Complete the startup job (if the first cycle was API-triggered)."""
-    job_id = (shared_state.get('cycle_flags') or {}).get('job_id')
-    if job_id:
-        _finish_job(
-            job_id,
-            success=session_result.get('status') == 'success',
-            result_summary={'status': session_result.get('status')},
-            error=session_result.get('error'),
-        )
-        shared_state['cycle_flags'] = {}
-
-
-def _bar_loop_worker(algorithm: 'TradingAlgorithm', shared_state: dict):
-    """Poll bar-loop strategies during RTH; close intraday positions at session end.
-
-    Runs in keep-alive mode alongside the daily scheduler. Evaluates intraday
-    strategies every 60s while the market is open (using the latest cycle's
-    backtest results), and force-closes intraday positions once per day after
-    the 16:00 ET close.
-    """
-    import time as _time
-    from bar_engine import BarLoopEngine  # pylint: disable=import-outside-toplevel
-
-    bar_engine = BarLoopEngine(
-        algorithm.trading_engine, algorithm.positions_manager)
-    bar_engine.set_dry_run_mode(bool(shared_state.get('dry_run', False)))
-    last_close_date: Optional[str] = None
-    last_flush_date: Optional[str] = None
-    last_exits_date: Optional[str] = None
-    rebalanced: Dict[str, str] = {}
-    lock = algorithm.trading_lock
-    logger.info("📈 Bar-loop worker started for intraday strategies")
-
-    while True:
-        try:
-            _time.sleep(60)
-            now = datetime.now()
-            today = now.strftime('%Y-%m-%d')
-            past_cutoff = bar_engine.intraday_exit_due(now)
-            close_window = (
-                past_cutoff
-                or bar_engine.session_ended(now)
-            ) and bar_engine.has_open_intraday_positions() \
-                and last_close_date != today
-
-            # Normal ticks skip when a cycle holds the lock (don't pile up);
-            # the session-close exit must not be skipped, so it waits.
-            if close_window:
-                acquired = lock.acquire(timeout=300)
-            else:
-                acquired = lock.acquire(blocking=False)
-            if not acquired:
-                if close_window:
-                    logger.error(
-                        "🕓 Could not acquire trading lock for intraday close "
-                        "within 300s — will retry next tick")
-                continue
-            try:
-                # Process-level dry-run mode, never a dashboard cycle's.
-                dry = bool(shared_state.get('dry_run', False))
-                algorithm.trading_engine.set_dry_run_mode(dry)
-                bar_engine.set_dry_run_mode(dry)
-                results = algorithm.last_backtest_results
-
-                # Resolve cancelled-but-unsettled entries (record/protect any
-                # fill) before anything else touches the broker this tick.
-                if not dry:
-                    algorithm.trading_engine.resolve_unsettled_entries()
-
-                if bar_engine.is_rth(now):
-                    # Exits and stop refreshes first (the overnight cycle
-                    # defers them: cancels only settle once the market opens),
-                    # so sales free cash and slots before new entries.
-                    if last_exits_date != today or \
-                            algorithm.trading_engine.has_unconfirmed_exits():
-                        exit_summary = (
-                            algorithm.trading_engine.manage_open_positions(as_of=now))
-                        if exit_summary.get('orders_placed') or \
-                                exit_summary.get('positions_exited'):
-                            logger.info("🛡️ Exit management: %s", exit_summary)
-                        if exit_summary.get('done', True):
-                            last_exits_date = today
-                    # Submit entries queued by off-hours cycles (before the
-                    # intraday cycle runs). The flush waits a few minutes past
-                    # the open and keeps failed entries queued for a retry, so
-                    # it is called every tick until it reports done.
-                    if last_flush_date != today:
-                        flush_summary = (
-                            algorithm.trading_engine.flush_queued_entries(as_of=now))
-                        if flush_summary.get('flushed'):
-                            logger.info(
-                                "⏳ Queued-entry flush: %s", flush_summary)
-                        if flush_summary.get('done', True):
-                            last_flush_date = today
-                    # Weekly/periodic portfolio strategies trade at the open
-                    # of their rebalance session (decided on the prior close).
-                    _run_portfolio_rebalances(algorithm, now, rebalanced)
-                    if close_window:
-                        # Flat-at-close: exit BEFORE the bell (a DAY market
-                        # order after 16:00 would sit until the next open).
-                        last_close_date = _close_intraday(
-                            bar_engine, now, today, last_close_date)
-                    elif not past_cutoff:
-                        # No new intraday entries after the exit cutoff.
-                        summary = bar_engine.run_intraday_cycle(
-                            results, as_of=now)
-                        if summary.get('signals') or summary.get('orders_placed'):
-                            logger.info("📈 Intraday cycle: %s", summary)
-                elif close_window:
-                    # Post-close fallback (missed the pre-close window).
-                    logger.error(
-                        "🕓 Intraday positions still open AFTER the close — "
-                        "attempting fallback exit (DAY orders may not fill "
-                        "until the next open)")
-                    last_close_date = _close_intraday(
-                        bar_engine, now, today, last_close_date)
-            finally:
-                lock.release()
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            logger.error("Bar-loop worker error: %s", e)
-            _time.sleep(60)
-
-
-# Portfolio rebalances are retried each RTH tick until this ET time (data
-# not ready, broker hiccup); after it the session's rebalance is skipped.
-PORTFOLIO_REBALANCE_DEADLINE = (12, 0)
-
-
-def _rebalance_already_filled_today(name: str, now_et: datetime) -> bool:
-    """True if Alpaca has a (partly) filled order placed today whose
-    client_order_id carries ``name``'s strategy code (see order.py)."""
-    from order import STRATEGY_ORDER_CODES, strategy_from_client_order_id  # pylint: disable=import-outside-toplevel
-    if name not in STRATEGY_ORDER_CODES:
-        return False
-    start = now_et.replace(hour=0, minute=0, second=0, microsecond=0)
-    coids = data_provider.get_filled_client_order_ids_since(start)
-    if coids is None:
-        return False
-    return any(strategy_from_client_order_id(c) == name for c in coids)
-
-
-def _run_portfolio_rebalances(algorithm: 'TradingAlgorithm', now: datetime,
-                              done: Dict[str, str]) -> None:
-    """Run each enabled ``portfolio`` strategy's rebalance once per session.
-
-    ``done`` maps strategy name -> ET date already handled (mutated). A plan
-    that cannot be built (bars for the previous close not available yet) is
-    retried on later ticks until PORTFOLIO_REBALANCE_DEADLINE.
-    """
-    from strategies.base import StrategyContext  # pylint: disable=import-outside-toplevel
-    from utils.calendar import to_eastern  # pylint: disable=import-outside-toplevel
-    now_et = to_eastern(now)
-    today = now_et.date().isoformat()
-    for name in (globalConfig.STRATEGIES_ENABLED or []):
-        try:
-            cls = get_strategy(name)
-        except ValueError:
-            continue
-        if getattr(cls, "execution_style", "session") != "portfolio" or done.get(name) == today:
-            continue
-        strategy = cls.create()
-        if not strategy.is_rebalance_due(now):
-            done[name] = today
-            continue
-        # First look this process takes at today's rebalance: if the broker
-        # shows this strategy's entries already filled today, an earlier
-        # process (before a restart/redeploy) ran it — don't run it twice.
-        checked_key = f"_broker_checked:{name}"
-        if done.get(checked_key) != today:
-            done[checked_key] = today
-            if _rebalance_already_filled_today(name, now_et):
-                logger.warning(
-                    "🔁 %s: broker shows this strategy's entries filled today "
-                    "— rebalance already ran before a restart; skipping it",
-                    name)
-                done[name] = today
-                continue
-        if (now_et.hour, now_et.minute) >= PORTFOLIO_REBALANCE_DEADLINE:
-            logger.error("🔁 %s: rebalance not completed by %02d:%02d ET — skipped "
-                         "this session", name, *PORTFOLIO_REBALANCE_DEADLINE)
-            done[name] = today
-            continue
-        engine = algorithm.trading_engine
-        ctx = StrategyContext(
-            data_provider=data_provider, positions_manager=algorithm.positions_manager,
-            config=globalConfig, as_of=now, ohlcv_cache=engine._ohlcv_cache)  # pylint: disable=protected-access
-        try:
-            plan = strategy.rebalance_plan(ctx)
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            logger.error("🔁 %s: rebalance plan failed: %s — will retry", name, e)
-            continue
-        if plan is None:
-            logger.warning("🔁 %s: no rebalance plan yet — will retry next tick", name)
-            continue
-        summary = engine.execute_rebalance_plan(plan)
-        exit_errors = [e for e in summary.get('errors', []) if 'exit failed' in e
-                       or 'unavailable' in e]
-        if exit_errors:
-            logger.error("🔁 %s: rebalance exits incomplete (%s) — will retry", name, exit_errors)
-            continue
-        # Failed buys (e.g. not filled in time at the open) are retried too:
-        # the next tick re-plans from current holdings, so filled buys count
-        # toward the slots and are never bought twice.
-        entry_errors = [e for e in summary.get('errors', []) if 'entry failed' in e]
-        if entry_errors:
-            logger.error("🔁 %s: %d rebalance entr%s failed (%s) — will retry next tick",
-                         name, len(entry_errors), "y" if len(entry_errors) == 1 else "ies",
-                         entry_errors)
-            continue
-        done[name] = today
-
-
-def _close_intraday(bar_engine, now, today: str, last_close_date: Optional[str]) -> Optional[str]:
-    """Close intraday positions; return today's date only if all closes succeeded."""
-    summary = bar_engine.close_intraday_positions(as_of=now)
-    logger.info("🕓 Intraday session close: %s", summary)
-    if summary.get('failed') or summary.get('errors'):
-        logger.error(
-            "🕓 Intraday close incomplete (failed=%s) — will retry next tick",
-            summary.get('failed'))
-        return last_close_date
-    return today
+    async def _save_session_results(self, dry_run: bool, account_info: Dict[str, Any],
+                                    backtest_results: List, trading_summary: dict) -> None:
+        """Save session metadata and the per-strategy performance snapshot."""
+        session_recorder.save_session(
+            self.session_metadata, dry_run=dry_run, account_info=account_info,
+            backtest_count=len(backtest_results),
+            trading_summary=trading_summary)
+        session_recorder.save_strategy_performance(
+            account_info, self.positions_manager.positions,
+            self.trading_engine._strategy_budgets)
 
 
 async def main():
@@ -977,6 +564,8 @@ async def main():
     logger.info("=" * 50)
 
     try:
+        globalConfig.validate_strategies()
+
         # Initialize and run the trading algorithm
         algorithm = TradingAlgorithm()
 
@@ -1014,8 +603,8 @@ async def main():
             # Start the daily scheduler if SCHEDULE_TIME is configured
             if globalConfig.SCHEDULE_TIME:
                 scheduler_thread = threading.Thread(
-                    target=_daily_scheduler,
-                    args=(globalConfig.SCHEDULE_TIME, shared_state, algorithm),
+                    target=daily_scheduler,
+                    args=(globalConfig.SCHEDULE_TIME, shared_state),
                     daemon=True,
                 )
                 scheduler_thread.start()
@@ -1024,7 +613,7 @@ async def main():
             # RTH when enabled, and submits queued off-hours entries at each
             # market open even when no intraday strategies are enabled.
             bar_loop_thread = threading.Thread(
-                target=_bar_loop_worker,
+                target=bar_loop_worker,
                 args=(algorithm, shared_state),
                 daemon=True,
             )
@@ -1041,7 +630,11 @@ async def main():
             shared_state['cycle_running'] = False
         # Expose the completed result to the health server
         shared_state['last_result'] = session_result
-        _finish_initial_job_if_any(shared_state, session_result)
+        # Complete the startup job (if this first cycle was API-triggered).
+        initial_job_id = shared_state['cycle_flags'].get('job_id')
+        if initial_job_id:
+            finish_cycle_job(initial_job_id, session_result)
+            shared_state['cycle_flags'] = {}
 
         logger.info("=" * 50)
         logger.info("Trading Algorithm Complete")
@@ -1054,57 +647,8 @@ async def main():
                 "🛟 KEEP_ALIVE — container idling. Dashboard at http://localhost:%d/. "
                 "Trigger cycles via POST /api/run-cycle or press Ctrl+C to exit.",
                 globalConfig.HEALTH_PORT)
-            trigger = shared_state['trigger_event']
             try:
-                while True:
-                    # Wait until a cycle is triggered (or wake every 60s to
-                    # keep the thread responsive to signals).
-                    trigger.wait(timeout=60)
-                    if not trigger.is_set():
-                        continue
-
-                    trigger.clear()
-                    shared_state['cycle_running'] = True
-                    flags = shared_state.get('cycle_flags', {})
-
-                    job_id = flags.get('job_id')
-                    progress_cb = _make_job_progress_cb(job_id)
-
-                    logger.info(
-                        "🔄 Cycle triggered via API (flags=%s) — starting new run...",
-                        flags)
-
-                    try:
-                        _mark_job_running(job_id)
-                        session_result = await algorithm.run_full_cycle(
-                            force_backtest=flags.get('force_backtest', False),
-                            dry_run=flags.get('dry_run', False),
-                            test_mode=flags.get('test_mode', False),
-                            run_session_only=flags.get(
-                                'run_session_only', False),
-                            progress_cb=progress_cb,
-                        )
-                        shared_state['last_result'] = session_result
-                        _finish_job(
-                            job_id,
-                            success=session_result.get('status') == 'success',
-                            result_summary={
-                                'status': session_result.get('status'),
-                                'backtest_count': session_result.get(
-                                    'backtest_count', 0),
-                            },
-                            error=session_result.get('error'),
-                        )
-                        logger.info("✅ Triggered cycle complete: %s",
-                                    session_result.get('status'))
-                    except Exception as e:
-                        logger.error("Triggered cycle failed: %s", e)
-                        _finish_job(job_id, success=False, error=str(e))
-                        shared_state['last_result'] = {
-                            'status': 'error', 'error': str(e)}
-                    finally:
-                        shared_state['cycle_running'] = False
-                        shared_state['cycle_flags'] = {}
+                await run_triggered_cycles(algorithm, shared_state)
             except KeyboardInterrupt:
                 logger.info("Idle loop interrupted — shutting down.")
 
