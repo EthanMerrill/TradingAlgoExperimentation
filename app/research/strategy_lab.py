@@ -37,8 +37,8 @@ import pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # noqa: E402
 
 from evaluation.metrics import (  # noqa: E402
-    annualised_return, annualised_vol, bootstrap_sharpe_ci, deflated_sharpe, max_drawdown,
-    pbo_cscv, sharpe)
+    annualised_return, annualised_vol, bootstrap_sharpe_ci, deflated_sharpe, equity_curve,
+    max_drawdown, pbo_cscv, sharpe)
 from quant import policies, signals  # noqa: E402
 from quant.simulator import SimResult, simulate  # noqa: E402
 from strategies.momentum_rank_signal import backtest_scores, rule_positions  # noqa: E402
@@ -75,7 +75,7 @@ def describe(returns: pd.Series, bench: pd.Series) -> Dict[str, float]:
     """Headline statistics of a daily return series."""
     r = returns.dropna()
     out = {"cagr": annualised_return(r), "vol": annualised_vol(r), "sharpe": sharpe(r),
-           "max_dd": max_drawdown((1 + r).cumprod())}
+           "max_dd": max_drawdown(equity_curve(r))}
     out.update(alpha_beta(r, bench))
     return {k: round(float(v), 4) for k, v in out.items()}
 
@@ -87,6 +87,20 @@ def trade_stats(results: List[SimResult]) -> Dict[str, float]:
         return {"trades": 0}
     return {"trades": round(len(r) / len(results)), "win_rate": round(float((r > 0).mean()), 4),
             "mean_return": round(float(r.mean()), 5), "std_return": round(float(r.std()), 5)}
+
+
+def null_comparison(books: List[pd.Series], null: List[pd.Series], part: slice) -> Dict[str, float]:
+    """Where a rule's Sharpe falls among the same rule on shuffled scores.
+
+    ``books`` holds one return series per decision day, ``null`` one single-day
+    book per shuffle. The rule is judged by its average SINGLE-day Sharpe: the
+    averaged book is more diversified than any null book, which alone would
+    lift its Sharpe above them.
+    """
+    dist = np.array([sharpe(x[part]) for x in null])
+    own = float(np.mean([sharpe(b[part]) for b in books]))
+    return {"pct": round(float((dist < own).mean() * 100), 1),
+            "sharpe": round(float(np.median(dist)), 2)}
 
 
 # ---------------------------------------------------------------------------
@@ -233,11 +247,11 @@ def _run(job) -> Dict[str, Any]:
     spec, panel = _STATE["variants"][name], _STATE["panel"]
     offsets = list(spec["offsets"])
     if seed is not None:
-        offsets = offsets[:1]
+        offsets = [offsets[seed % len(offsets)]]
     sims = [simulate(spec["build"](o, seed), panel["open"], panel["close"], cost_bps=cost,
                      band=spec["band"], start=_STATE["start"]) for o in offsets]
     book = pd.concat([s.returns for s in sims], axis=1).mean(axis=1)
-    return {"name": name, "seed": seed, "cost": cost, "returns": book,
+    return {"name": name, "seed": seed, "cost": cost, "returns": book, "books": [s.returns for s in sims],
             "offset_sharpes": [sharpe(s.returns) for s in sims],
             "turnover": float(np.mean([s.turnover for s in sims])),
             "exposure": float(np.mean([s.exposure for s in sims])), "trades": trade_stats(sims)}
@@ -261,17 +275,16 @@ def run_panel(path: str, kind: str, nulls: int, workers: int, start_date: Option
                "by_year": {str(y): round(annualised_return(g, periods=len(g)), 3) for y, g in r.groupby(r.index.year)},
                "turnover": round(d["turnover"], 2), "exposure": round(d["exposure"], 3), "trades": d["trades"],
                "decision_day_sharpes": [round(s, 2) for s in d["offset_sharpes"]],
-               "sharpe_ci90": [round(v, 2) for v in bootstrap_sharpe_ci(r)],
+               "sharpe_ci90": [round(v, 2) for v in bootstrap_sharpe_ci(r, confidence=0.90)],
                "sharpe_by_cost": {str(c): round(sharpe(next(x["returns"] for x in done if x["name"] == name
                                                             and x["seed"] is None and x["cost"] == c)), 2)
                                   for c in (5.0, 10.0, 20.0)}}
         null = [x["returns"] for x in done if x["name"] == name and x["seed"] is not None]
         if null:
             for label, part in (("full", slice(None)), ("design", slice(None, SPLIT)), ("holdout", slice(SPLIT, None))):
-                dist = np.array([sharpe(x[part]) for x in null])
-                own = sharpe(main[name]["returns"][part])
-                row[f"null_pct_{label}"] = round(float((dist < own).mean() * 100), 1)
-                row[f"null_sharpe_{label}"] = round(float(np.median(dist)), 2)
+                compared = null_comparison(d["books"], null, part)
+                row[f"null_pct_{label}"] = compared["pct"]
+                row[f"null_sharpe_{label}"] = compared["sharpe"]
         out[name] = row
     return {"summary": out, "returns": pd.DataFrame({n: d["returns"] for n, d in main.items()}).assign(SPY=spy)}
 

@@ -8,8 +8,10 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
+from evaluation.metrics import sharpe  # noqa: E402
 from quant import policies, signals  # noqa: E402
 from quant.simulator import simulate  # noqa: E402
+from research.strategy_lab import describe, null_comparison  # noqa: E402
 
 
 def table(rows, cols=("A", "B"), start="2024-01-01"):
@@ -116,3 +118,24 @@ class TestPolicies:
         idx = pd.bdate_range("2024-01-01", "2024-03-15")
         days = idx[policies.rebalance_days(idx, "M")]
         assert [str(d.date()) for d in days] == ["2024-01-31", "2024-02-29"]
+
+
+class TestLabStatistics:
+    INDEX = pd.bdate_range("2020-01-01", periods=1000)
+
+    def noise(self, seed):
+        r = np.random.default_rng(seed).normal(0, 0.01, 1000)
+        return pd.Series(r - r.mean() + 0.0005, index=self.INDEX)
+
+    def test_rule_no_better_than_shuffled_scores_is_not_flattered(self):
+        """Every book has the same edge; averaging five must not look like skill."""
+        books = [self.noise(s) for s in range(5)]
+        null = [self.noise(s) for s in range(10, 60)]
+        assert (sharpe(pd.concat(books, axis=1).mean(axis=1))
+                > max(sharpe(x) for x in null))
+        assert 5 < null_comparison(books, null, slice(None))["pct"] < 95
+
+    def test_first_day_loss_counts_as_drawdown(self):
+        r = self.noise(1)
+        r.iloc[0] = -0.5
+        assert describe(r, self.noise(2))["max_dd"] >= 0.5
