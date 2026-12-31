@@ -41,6 +41,19 @@ def inverse_vol_weights(vol: pd.Series, max_weight: float = 1.0) -> pd.Series:
     return (inv / total).fillna(0.0).clip(upper=max_weight)
 
 
+def min_variance_weights(returns: pd.DataFrame, steps: int = 500) -> pd.Series:
+    """Long-only minimum-variance weights summing to 1 (exponentiated gradient)."""
+    cov = np.nan_to_num(returns.cov().to_numpy())
+    scale = float(np.trace(cov)) / max(len(cov), 1)
+    weights = np.full(len(cov), 1.0 / len(cov))
+    if scale <= 0:
+        return pd.Series(weights, index=returns.columns)
+    for _ in range(steps):
+        weights = weights * np.exp(-0.5 * (cov @ weights) / scale)
+        weights /= weights.sum()
+    return pd.Series(weights, index=returns.columns)
+
+
 def trend_weights(close: pd.DataFrame, sma_days: int = 200, vol_days: int = 63,
                   max_weight: float = 0.25, vol_target: Optional[float] = None) -> pd.Series:
     """Asset-class trend following at the last row of ``close``.
@@ -187,3 +200,21 @@ def weight_targets(close: pd.DataFrame, days: Iterable[int],
         if i >= max(start, history - 1):
             out[i] = rule(close.iloc[i - history + 1:i + 1]).reindex(close.columns).to_numpy()
     return pd.DataFrame(out, index=close.index, columns=close.columns)
+
+
+def turn_of_month(index: pd.DatetimeIndex, before: int = 1, after: int = 3) -> pd.Series:
+    """True at the closes whose NEXT session is a month's last ``before`` or first ``after``.
+
+    The month's length comes from the business-day calendar, which is known in
+    advance; an exchange holiday can move the window by a day.
+    """
+    following = index[1:].append(index[-1:] + pd.offsets.BDay(1))
+    first = [np.busday_count(d.replace(day=1).date(), d.date()) < after for d in following]
+    left = [np.busday_count(d.date(), (d + pd.offsets.MonthBegin(1)).date()) <= before
+            for d in following]
+    return pd.Series(np.array(first) | np.array(left), index=index)
+
+
+def hold_after(signal: pd.Series, days: int) -> pd.Series:
+    """True on a signal day and the ``days - 1`` sessions after it."""
+    return signal.astype(float).rolling(days, min_periods=1).max() > 0
