@@ -172,3 +172,14 @@ def test_backtest_window_moves_with_the_clock():
 def test_shipped_files_have_no_unknown_keys():
     for path in (CONFIG_DIR / f"{env}.json" for env in config.ENVIRONMENTS):
         assert not unknown_keys(Config, json.loads(path.read_text())), path
+
+
+@pytest.mark.parametrize("hard, soft", [(0.05, 0.08), (0.08, 0.08), (1.0, 0.08)])
+def test_unusable_drawdown_limits_stop_startup(hard, soft):
+    """They would make the risk guard block every entry, silently and forever."""
+    trading = {"max_drawdown_halt_pct": hard, "drawdown_soft_limit_pct": soft}
+    _load({"trading": trading})                       # unused while it is off
+    _load({"trading": {**trading, "max_drawdown_halt_pct": 0,
+                       "drawdown_self_recovery": True}})
+    with pytest.raises(ConfigError, match="drawdown_soft_limit_pct"):
+        _load({"trading": {**trading, "drawdown_self_recovery": True}})

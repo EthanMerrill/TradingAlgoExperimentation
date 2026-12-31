@@ -339,6 +339,14 @@ class Config:
             problems.append(
                 f"data_filtering.min_volume ({self.MIN_VOLUME}) is above "
                 f"max_volume ({self.MAX_VOLUME})")
+        if self.DRAWDOWN_SELF_RECOVERY and self.MAX_DRAWDOWN_HALT_PCT > 0 and not (
+                self.DRAWDOWN_SOFT_LIMIT_PCT < self.MAX_DRAWDOWN_HALT_PCT < 1):
+            # The risk guard would fail closed on every check: no entries, ever.
+            problems.append(
+                f"trading.drawdown_soft_limit_pct ({self.DRAWDOWN_SOFT_LIMIT_PCT}) "
+                f"must be below max_drawdown_halt_pct "
+                f"({self.MAX_DRAWDOWN_HALT_PCT}), and that below 1, when "
+                "drawdown_self_recovery is on")
         return problems
 
     def _warn_about_ignored_keys(self, data: Dict[str, Any]) -> None:
