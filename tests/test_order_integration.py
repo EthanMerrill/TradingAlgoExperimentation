@@ -38,6 +38,9 @@ from storage.backend import normalize_position_for_save  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
+# Exempt from conftest's network guard (only with RUN_LIVE_ORDER_TESTS=1).
+pytestmark = pytest.mark.network
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------

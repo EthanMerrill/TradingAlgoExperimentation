@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Unit tests for the current utils module API."""
+import contextlib
+import logging
 import os
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
@@ -11,6 +14,7 @@ import pandas as pd
 # Add app path before importing module-under-test.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'app'))
 
+from helpers import process_timezone  # noqa: E402
 from utils import (  # noqa: E402
     PerformanceMetrics,
     ProgressIndicator,
@@ -24,15 +28,23 @@ from utils import (  # noqa: E402
 class TestUtilityFunctions(unittest.TestCase):
     """Tests for module-level utility functions."""
 
-    @patch('utils.logging_.Path.mkdir')
     @patch('utils.logging_.logging.basicConfig')
-    def test_setup_logging(self, mock_basic_config, mock_mkdir):
-        logs_dir = os.path.join(os.path.dirname(__file__), 'logs')
-        os.makedirs(logs_dir, exist_ok=True)
-        setup_logging('DEBUG')
-
-        mock_mkdir.assert_called_once_with(exist_ok=True)
-        mock_basic_config.assert_called_once()
+    def test_setup_logging(self, mock_basic_config):
+        """Creates ./logs when missing, and tolerates it already existing."""
+        with tempfile.TemporaryDirectory() as cwd, contextlib.chdir(cwd):
+            for _ in range(2):
+                setup_logging('DEBUG')
+                handlers = mock_basic_config.call_args.kwargs['handlers']
+                log_files = [h.baseFilename for h in handlers
+                             if isinstance(h, logging.FileHandler)]
+                for handler in handlers:
+                    handler.close()
+                self.assertEqual(len(log_files), 1)
+                self.assertTrue(os.path.isfile(log_files[0]))
+                self.assertEqual(
+                    os.path.realpath(os.path.dirname(log_files[0])),
+                    os.path.realpath(os.path.join(cwd, 'logs')))
+        self.assertEqual(mock_basic_config.call_count, 2)
 
     def test_is_trading_day_basic(self):
         self.assertTrue(is_trading_day(datetime(2025, 6, 11)))   # Wednesday
@@ -152,17 +164,11 @@ class TestUtcNow(unittest.TestCase):
         self.assertLessEqual(value, after)
 
     def test_differs_from_naive_local_now(self):
-        """Sanity: the helper must not be a naive local timestamp.
-
-        Skipped in UTC zones, where the two are indistinguishable in wall clock.
-        """
-        if datetime.now().astimezone().utcoffset() == timedelta(0):
-            self.skipTest("local timezone is UTC")
-        # as a naive wall clock the UTC value must not equal local wall clock
-        self.assertNotEqual(
-            utc_now().replace(tzinfo=None).replace(microsecond=0),
-            datetime.now().replace(microsecond=0),
-        )
+        """Sanity: the helper must not be a naive local timestamp."""
+        with process_timezone("US/Eastern"):
+            # As a naive wall clock the UTC value is hours ahead of local.
+            offset = utc_now().replace(tzinfo=None) - datetime.now()
+        self.assertGreater(offset, timedelta(hours=3))
 
     def test_is_accepted_by_the_storage_coercion(self):
         """The value must survive `_safe_datetime` unchanged (still UTC)."""

@@ -108,11 +108,14 @@ class TestMainModule(unittest.IsolatedAsyncioTestCase):
         # Multi-strategy: single enabled strategy (legacy behavior)
         mock_global_config.STRATEGIES_ENABLED = ['rsi_mean_reversion']
         mock_global_config.STRATEGY_ALLOCATION = {}
+        # The entry-filter funnel compares results against these.
+        mock_global_config.MIN_WIN_RATE = 0.6
+        mock_global_config.MIN_NUM_TRADES = 3
 
         # Mock optimizer
         mock_optimizer = Mock()
-        mock_result = Mock()
-        mock_result.profitable = True
+        mock_result = Mock(profitable=True, alpha=0.1, num_trades=5,
+                           win_rate=0.7)
         mock_optimizer.optimize_universe = AsyncMock(
             return_value=[mock_result])
         mock_optimizer.filter_results.return_value = [mock_result]

@@ -12,6 +12,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'app'))
 
+from helpers import pin_timezone  # noqa: E402
 from strategies.base import LiveSignal, RebalancePlan, StrategyContext  # noqa: E402
 from strategies.momentum_rank import MomentumRankStrategy  # noqa: E402
 from trading_engine import TradingEngine, TradingOpportunity  # noqa: E402
@@ -264,6 +265,8 @@ class TestWorkerRebalance(unittest.TestCase):
             p = patch(target, val)
             p.start()
             self.addCleanup(p.stop)
+        # The worker passes naive local times; the container runs in Eastern.
+        pin_timezone(self, "US/Eastern")
         self.now = datetime(2026, 11, 16, 9, 31)
 
     def test_retries_until_plan_then_runs_once(self):
