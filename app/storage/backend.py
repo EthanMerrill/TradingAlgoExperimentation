@@ -459,6 +459,31 @@ STRATEGY_PERFORMANCE_FIELDS = [
 ]
 
 
+# One row per strategy per ISO week, written once by the weekly evaluation
+# (app/evaluation).  ``details`` is JSON with every input behind the decision.
+STRATEGY_EVALUATION_FIELDS = [
+    "iso_week",
+    "data_before",
+    "strategy_name",
+    "mode",
+    "status",
+    "reason",
+    "n_trades",
+    "n_excluded",
+    "win_rate",
+    "expected_win_rate",
+    "mean_return",
+    "expected_mean_return",
+    "shrunk_return",
+    "evidence",
+    "multiplier",
+    "base_weight",
+    "recommended_weight",
+    "applied_weight",
+    "details",
+]
+
+
 def normalize_strategy_performance_record(record: Mapping[str, Any]) -> Dict[str, Any]:
     """Normalize one per-strategy daily performance row for serialization.
 
@@ -631,6 +656,23 @@ class StorageBackend(ABC):
     ) -> List[Dict[str, Any]]:
         """Load per-strategy daily performance rows (chronological)."""
         return []
+
+    def save_strategy_evaluations(self, rows: List[Dict[str, Any]]) -> bool:
+        """Record one weekly evaluation (STRATEGY_EVALUATION_FIELDS per row).
+
+        A stored week is never overwritten, so decisions stay auditable.
+        Default no-op; backends may override.
+        """
+        return False
+
+    def load_strategy_evaluations(
+        self, weeks: int = 1
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Rows of the most recent ``weeks`` evaluated weeks, newest first.
+
+        ``None`` means "could not read" (or unsupported), ``[]`` "none yet".
+        """
+        return None
 
     def load_session_metadata(
         self, limit: Optional[int] = None,
