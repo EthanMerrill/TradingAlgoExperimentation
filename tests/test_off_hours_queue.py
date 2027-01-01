@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'app'))
 
-import pytz
+import pytz  # noqa: E402
 
 from trading_engine import TradingEngine, TradingOpportunity  # noqa: E402
 
@@ -197,6 +197,24 @@ def _queued_signal(symbol="AAPL", direction="long", days_old=0.0,
 
 
 class TestQueueFlush(_EngineFixture):
+    def setUp(self):
+        super().setUp()
+        enabled = patch('trading_engine.globalConfig.STRATEGIES_ENABLED',
+                        ['rsi_mean_reversion'])
+        enabled.start()
+        self.addCleanup(enabled.stop)
+
+    def test_signal_of_a_disabled_strategy_is_dropped(self):
+        summary = {'expired': 0}
+        kept = _queued_signal("AAPL")
+        gone = {**_queued_signal("XLI"), 'strategy_name': 'retired'}
+        with patch('trading_engine.storage') as store:
+            left = self.engine._drop_disabled_strategies([kept, gone], summary)
+        self.assertEqual(left, [kept])
+        self.assertEqual(summary['expired'], 1)
+        store.resolve_pending_signals.assert_called_once_with(
+            [gone['id']], 'expired', reason='strategy_disabled')
+
     def test_flush_requires_rth(self):
         with patch('trading_engine.is_regular_trading_hours',
                    return_value=False), \

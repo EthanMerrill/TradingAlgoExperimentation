@@ -375,6 +375,25 @@ body {
     height: 100%;
 }
 
+.eval-panel {
+    padding: 8px 24px 16px;
+    overflow-x: auto;
+}
+
+.eval-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+}
+
+.eval-table th, .eval-table td {
+    padding: 6px 10px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+}
+
+.eval-table th { color: var(--text-secondary); font-weight: 600; }
+
 #perf-detail-table {
     padding: 8px 24px 16px;
 }

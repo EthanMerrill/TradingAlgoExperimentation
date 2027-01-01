@@ -15,6 +15,8 @@ Local storage holds only what the broker cannot know:
   when the engine closes a position, or when reconcile finds metadata for a
   symbol the broker no longer holds (exit price resolved from order history; an
   estimate is a last resort and is flagged ``exit_price_estimated``).
+  A partial sale (rebalance trim) is one extra row for the shares sold; the
+  position stays open and its remaining size comes from the broker as always.
 * ``position_snapshots`` -- a per-session snapshot of broker state + metadata
   for the dashboard/history.  Never read to decide what is open.
 
@@ -29,7 +31,20 @@ from typing import Dict, List, Optional, Tuple
 import pandas as pd
 
 from config import globalConfig  # type: ignore
-from storage.backend import closed_trade_key
+from order import is_trim_order_id, strategy_from_client_order_id
+
+# Entries placed before client_order_ids carried a strategy code, whose
+# metadata was never saved (dev's DB was unreachable 2026-12-10..21).  Keyed
+# by Alpaca order id.  Once reconcile has saved their metadata this map is no
+# longer consulted for them; entries can be removed after those positions close.
+_LEGACY_ENTRY_ATTRIBUTION = {
+    # dev paper, momentum_rank rebalance of 2026-12-21
+    "818492b0-d72e-4ed9-8ac1-840a0dfc6798": "momentum_rank",  # VSH
+    "94ea099c-4207-4f8a-b161-7b53d12b048d": "momentum_rank",  # TWST
+    "ea4156b9-84a2-45f9-b0f7-117d74dc0acd": "momentum_rank",  # KIM
+    "43cfd7e9-58f7-45e5-b557-7c88af0635eb": "momentum_rank",  # STM
+}
+from storage.backend import closed_trade_key, trim_entry_id
 from utils import parse_dt
 
 logger = logging.getLogger(__name__)
@@ -170,9 +185,14 @@ class PositionsManager:
         # a restart the metadata still exists, so reconcile either archives it
         # from order history or keeps it attached to a still-open position.)
         self._closing: Dict[str, dict] = {}
+        # Partial-sale rows the store refused; retried on every reconcile.
+        self._unsaved_trims: List[dict] = []
         # Symbols already looked up this process (attribution recovery /
         # exit repair), so a miss is not re-queried on every reconcile.
         self._attribution_tried: set = set()
+        # Symbols whose stored metadata was checked against the broker's
+        # strategy-tagged entry order (once per symbol per process).
+        self._entry_owner_checked: set = set()
         self._exit_repair_tried: set = set()
 
     # ------------------------------------------------------------------
@@ -311,17 +331,25 @@ class PositionsManager:
                 "take_profit_price": tp}
 
     def _recover_attribution(self, row) -> Optional[dict]:
-        """Metadata recovered from the position snapshot written when the
-        engine opened this broker position (same symbol, side and entry price).
+        """Strategy attribution for a broker position whose metadata is missing.
 
-        Covers positions whose metadata write failed at entry.  Broker SL/TP
-        legs already in ``meta`` win; snapshot levels only fill gaps.  Looked
-        up at most once per symbol per process; None if nothing matches.
+        Tries, in order: the position snapshot written when the engine opened
+        it (same symbol, side and entry price; carries RSI params too), then
+        the strategy code in the entry order's client_order_id at the broker.
+        The broker source works even when the database is down or the
+        snapshot was never written, so a portfolio strategy still sees its
+        own holdings after a restart and does not buy them again.  Looked up
+        at most once per symbol per process; None if nothing matches.
         """
         symbol = str(row["symbol"])
         if symbol in self._attribution_tried:
             return None
         self._attribution_tried.add(symbol)
+        return (self._attribution_from_snapshot(row)
+                or self._attribution_from_broker_order(row))
+
+    def _attribution_from_snapshot(self, row) -> Optional[dict]:
+        symbol = str(row["symbol"])
         finder = getattr(self.storage_backend, 'find_snapshot_attribution', None)
         qty = _num(row.get("qty"), 0.0)
         entry_price = _num(row.get("avg_entry_price"), 0.0)
@@ -354,6 +382,38 @@ class PositionsManager:
             "%s: recovered attribution '%s' (entry order %s) from the entry "
             "snapshot — its metadata had not been saved", symbol, strategy,
             found.get("entry_client_order_id"))
+        return found
+
+    def _attribution_from_broker_order(self, row, quiet: bool = False) -> Optional[dict]:
+        symbol = str(row["symbol"])
+        getter = getattr(self.data_provider, 'get_entry_order_info', None)
+        if getter is None:
+            return None
+        side = "short" if _num(row.get("qty"), 0.0) < 0 else "long"
+        try:
+            info = getter(symbol, side=side)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.warning("Broker attribution lookup failed for %s: %s",
+                           symbol, exc)
+            return None
+        if not isinstance(info, dict):
+            return None
+        coid = _text(info.get("client_order_id"))
+        strategy = (strategy_from_client_order_id(coid)
+                    or _LEGACY_ENTRY_ATTRIBUTION.get(_text(info.get("order_id")) or ""))
+        if not strategy:
+            return None
+        found = {
+            "strategy_name": strategy,
+            "entry_client_order_id": coid,
+            "entry_order_id": _text(info.get("order_id")),
+            "entry_date": _aware(info.get("submitted_at")),
+        }
+        found = {k: v for k, v in found.items() if v is not None}
+        if not quiet:
+            logger.warning(
+                "%s: recovered attribution '%s' from the broker entry order "
+                "%s — its metadata had not been saved", symbol, strategy, coid)
         return found
 
     # ------------------------------------------------------------------
@@ -462,6 +522,7 @@ class PositionsManager:
                 if _num(r.get("qty"), 0.0) != 0}
         self._cancel_orphan_orders(set(live))
 
+        self._flush_unsaved_trims()
         held_out = self._settle_closing(live)
         stored = self._load_metadata()
         prior_open = {p.symbol: p for p in self.positions if not p.closed}
@@ -478,6 +539,25 @@ class PositionsManager:
                         "%s: stored metadata side=%s but broker is %s — stale "
                         "metadata; archiving it and adopting the broker "
                         "position fresh", symbol, meta_side, broker_side)
+                    self._archive_closed([symbol], stored, prior_open)
+                    stored.pop(symbol, None)
+            # Metadata left from an earlier round trip whose close was never
+            # recorded (DB down): the broker's newest entry was placed by a
+            # different strategy.  Archive the old trip and adopt fresh.
+            for symbol, row in live.items():
+                if symbol not in stored or symbol in self._entry_owner_checked:
+                    continue
+                self._entry_owner_checked.add(symbol)
+                owner = self._attribution_from_broker_order(row, quiet=True)
+                meta_strategy = _text(stored[symbol].get("strategy_name"))
+                if owner and owner["strategy_name"] != meta_strategy:
+                    logger.warning(
+                        "%s: stored metadata says '%s' but the broker's entry "
+                        "order %s was placed by '%s' — stale metadata from an "
+                        "earlier trade; archiving it and adopting the position "
+                        "fresh", symbol, meta_strategy,
+                        owner.get("entry_client_order_id"),
+                        owner["strategy_name"])
                     self._archive_closed([symbol], stored, prior_open)
                     stored.pop(symbol, None)
             gone = [s for s in stored if s not in live and s not in pending
@@ -639,6 +719,14 @@ class PositionsManager:
             return ts.to_pydatetime()
         return None
 
+    @staticmethod
+    def _without_trims(orders_df: pd.DataFrame) -> pd.DataFrame:
+        """Order history without partial sales, which never close a position."""
+        if 'client_order_id' not in orders_df.columns:
+            return orders_df
+        return orders_df[~orders_df['client_order_id'].map(is_trim_order_id)
+                         .astype(bool)]
+
     def _select_close_order(self, orders_df: pd.DataFrame,
                             close_order_side: str, entry_order_side: str,
                             entry_client_order_id: Optional[str]):
@@ -698,6 +786,7 @@ class PositionsManager:
         if (not isinstance(orders_df, pd.DataFrame) or orders_df.empty
                 or 'side' not in orders_df.columns):
             return None, True  # no usable history: cannot say "never opened"
+        orders_df = self._without_trims(orders_df)
         entry_side = "sell" if side == "short" else "buy"
         close_side = "buy" if side == "short" else "sell"
         close = self._select_close_order(
@@ -769,6 +858,17 @@ class PositionsManager:
                     "out of the open set until the close settles", symbol)
                 held_out.add(symbol)
         return held_out
+
+    def reopen_failed_close(self, symbol: str) -> None:
+        """Undo a local close whose broker order died without a full fill.
+
+        Same outcome as the expired grace window in _settle_closing: the next
+        reconcile shows the broker position with its original metadata.
+        """
+        rec = self._closing.pop(symbol, None)
+        if rec is not None:
+            self.positions = [p for p in self.positions if p is not rec["pos"]]
+        self.invalidate_reconciliation_cache()
 
     def _archive_closed(self, symbols: List[str], stored: Dict[str, dict],
                         prior_open: Dict[str, Position]) -> None:
@@ -907,6 +1007,7 @@ class PositionsManager:
         used = {_text(t.get("exit_order_id")) for t in trades
                 if not t.get("exit_price_estimated")} - {None}
         repaired = 0
+        orders = self._without_trims(orders)
         for side in ("long", "short"):
             seq = sorted(
                 (t for t in trades
@@ -932,8 +1033,12 @@ class PositionsManager:
                     if filled_at is None:
                         continue          # entry never filled: leave it
                     lower = self._order_time({'filled_at': filled_at}) or lower
-                upper = (self._naive_utc(seq[i + 1].get("entry_date"))
-                         if i + 1 < len(seq) else None)
+                # Next round trip; rows for partial sales share this entry.
+                entered = self._naive_utc(trade.get("entry_date"))
+                upper = next(
+                    (when for later in seq[i + 1:]
+                     if (when := self._naive_utc(later.get("entry_date")))
+                     != entered), None)
                 match = next(
                     ((t, r) for t, r in timed
                      if t is not None and t >= lower
@@ -1027,6 +1132,45 @@ class PositionsManager:
         logger.info("Closed %s position for %s: exit=%.2f, realized_return=%s",
                     pos.side, symbol, price, pos.realized_return)
         self.invalidate_reconciliation_cache()
+
+    def record_partial_close(self, position: Position, quantity: float,
+                             exit_price: float, order_id: Optional[str],
+                             reason: str) -> None:
+        """Record a confirmed partial sale (or cover) of an open position.
+
+        Writes one closed_trades row for the shares sold, valued against the
+        average entry price. The position itself is left alone: its remaining
+        quantity is read from the broker on the next reconcile, so a late or
+        repeated call can never shrink it twice. The row's dedup key carries
+        the exit order id, which keeps it apart from the final close.
+        """
+        self._unsaved_trims.append({
+            **self._trade_row(position), "quantity": abs(quantity),
+            "exit_price": exit_price, "exit_date": _utc_now(),
+            "realized_return": _realized_return(
+                position.side, position.entry_price, exit_price),
+            "exit_reason": reason, "exit_price_estimated": False,
+            "entry_client_order_id": trim_entry_id(
+                position.client_order_id or position.symbol, order_id),
+            "exit_order_id": order_id,
+        })
+        self._flush_unsaved_trims()
+        self.invalidate_reconciliation_cache()
+
+    def _flush_unsaved_trims(self) -> None:
+        """Write partial-sale rows; those that fail stay for the next try."""
+        failed = []
+        for trade in self._unsaved_trims:
+            try:
+                saved = bool(self.storage_backend.save_closed_trade(trade))
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                logger.error("Error saving partial sale: %s", exc)
+                saved = False
+            if not saved:
+                logger.error("Partial sale of %s NOT persisted — will retry",
+                             trade["symbol"])
+                failed.append(trade)
+        self._unsaved_trims = failed
 
     # ------------------------------------------------------------------
     # Opening

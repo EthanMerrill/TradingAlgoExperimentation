@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 from data_provider import data_provider
-from strategies.base import Strategy
+from strategies.base import BacktestResult, Strategy
 from strategies.rsi import RSIStrategy
 from utils import ProgressIndicator, resolve_worker_counts
 
@@ -48,7 +48,9 @@ class StrategyOptimizer:
             "adjustment": getattr(self.strategy, "data_adjustment", None),
         }
 
-    def optimize_symbol(self, symbol: str, start_date: datetime, end_date: datetime, direction: str = "long", prefetched_data: Optional[pd.DataFrame] = None) -> Optional["BacktestResult"]:  # noqa: F821
+    def optimize_symbol(self, symbol: str, start_date: datetime, end_date: datetime,
+                        direction: str = "long",
+                        prefetched_data: Optional[pd.DataFrame] = None) -> Optional[BacktestResult]:
         """
         Optimize the strategy's parameters for a single symbol.
 
@@ -92,7 +94,8 @@ class StrategyOptimizer:
             logger.error(f"💥 Error optimizing {symbol}: {e}")
             return None
 
-    async def optimize_universe(self, symbols: List[str], start_date: datetime, end_date: datetime, progress_cb=None) -> List["BacktestResult"]:  # noqa: F821
+    async def optimize_universe(self, symbols: List[str], start_date: datetime,
+                                end_date: datetime, progress_cb=None) -> List[BacktestResult]:
         """
         Optimize RSI parameters for multiple symbols concurrently.
 
@@ -106,9 +109,6 @@ class StrategyOptimizer:
         Returns:
             List of BacktestResult objects
         """
-        # Lazy import to avoid circular dependency at module level.
-        from strategies.base import BacktestResult  # pylint: disable=import-outside-toplevel
-
         results = []
         processed_count = 0
         successful_count = 0
@@ -242,7 +242,8 @@ class StrategyOptimizer:
                 # Clear progress line and show batch summary
                 print()  # New line after progress bar
                 logger.info(
-                    f"✅ Batch {batch_num} complete: {batch_successful}/{len(batch)} successful (took {batch_time:.1f}s)")
+                    f"✅ Batch {batch_num} complete: {batch_successful}/{len(batch)} successful "
+                    f"(took {batch_time:.1f}s)")
                 logger.info(f"📈 Progress: {processed_count}/{total_symbols} ({completion_pct:.1f}%) | "
                             f"Successful: {successful_count} | "
                             f"ETA: {estimated_remaining_time/60:.1f} min")
@@ -267,8 +268,9 @@ class StrategyOptimizer:
         logger.info(
             f"   • Successful optimizations: {successful_count} ({success_rate:.1f}%)")
         logger.info(f"   • Total time: {total_time/60:.1f} minutes")
-        logger.info(
-            f"   • Average time per symbol: {total_time/total_symbols:.1f}s")
+        if total_symbols:
+            logger.info(
+                f"   • Average time per symbol: {total_time/total_symbols:.1f}s")
         if successful_count > 0:
             profitable_count = len([r for r in results if r.profitable])
             logger.info(
@@ -290,7 +292,7 @@ class StrategyOptimizer:
 
         return [r for r in results if r is not None]
 
-    def build_consolidated_trades(self, results: List["BacktestResult"]) -> pd.DataFrame:  # noqa: F821
+    def build_consolidated_trades(self, results: List[BacktestResult]) -> pd.DataFrame:
         """
         Build consolidated trades DataFrame from optimization results.
 
@@ -300,10 +302,9 @@ class StrategyOptimizer:
         Returns:
             Consolidated trades DataFrame
         """
-        # Lazy import to avoid circular dependency at module level.
         return self.strategy.build_consolidated_trades(results)
 
-    def filter_results(self, results: List["BacktestResult"]) -> List["BacktestResult"]:  # noqa: F821
+    def filter_results(self, results: List[BacktestResult]) -> List[BacktestResult]:
         """
         Filter backtest results for trading opportunities.
 

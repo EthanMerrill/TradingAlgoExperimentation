@@ -24,7 +24,7 @@ repos:
     hooks:
       - id: no-secret-logging
         name: no secret-value logging
-        entry: pytest tests/test_no_secret_logging.py -q
+        entry: pytest tests/test_no_secret_logging.py -q --noconftest
         language: python
         additional_dependencies: [pytest]
         pass_filenames: false

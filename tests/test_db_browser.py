@@ -4,7 +4,7 @@ import os
 import sys
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'app'))
 

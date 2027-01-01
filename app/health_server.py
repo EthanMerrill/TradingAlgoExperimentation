@@ -23,6 +23,8 @@ import pandas as pd
 from flask import Flask, jsonify, request, send_from_directory
 from waitress import serve
 
+from config import globalConfig
+
 logger = logging.getLogger(__name__)
 
 # Resolve the frontend directory relative to this file (app/ → ../frontend/)
@@ -49,6 +51,16 @@ def _check_auth(username: str, password: str) -> bool:
     return user_ok and pass_ok
 
 
+def _db_connected(storage_backend) -> bool:
+    """Whether the storage backend can currently read/write (for /health)."""
+    if storage_backend is None:
+        return False
+    try:
+        return bool(storage_backend.is_available())
+    except Exception:  # pylint: disable=broad-exception-caught
+        return False
+
+
 def _auth_required(f):
     """Decorator that enforces HTTP Basic Auth on a Flask route.
 
@@ -69,6 +81,35 @@ def _auth_required(f):
                 'WWW-Authenticate': 'Basic realm="Trading Dashboard"'
             }
         return f(*args, **kwargs)
+    return decorated
+
+
+_MIN_READ_TOKEN_LENGTH = 32
+
+
+def _has_read_token() -> bool:
+    """True if the request carries the DASHBOARD_READ_TOKEN bearer token."""
+    token = os.getenv('DASHBOARD_READ_TOKEN', '')
+    if len(token) < _MIN_READ_TOKEN_LENGTH:
+        return False  # unset or too weak: token access stays off
+    scheme, _, sent = request.headers.get('Authorization', '').partition(' ')
+    return scheme.lower() == 'bearer' and hmac.compare_digest(
+        sent.strip().encode('utf-8'), token.encode('utf-8'))
+
+
+def _read_token_or_auth_required(f):
+    """Accept the read-only token, else fall back to the dashboard login.
+
+    Use ONLY on read-only GET routes: the token must never reach a route that
+    can trade, start a cycle or change data.
+    """
+    with_login = _auth_required(f)
+
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if _has_read_token():
+            return f(*args, **kwargs)
+        return with_login(*args, **kwargs)
     return decorated
 
 
@@ -377,8 +418,7 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
     def health():
         result = shared_state.get('last_result') if shared_state else None
         env = os.getenv('ENVIRONMENT', 'dev')
-        paper = os.getenv('PAPER_TRADE', 'true').lower() in (
-            'true', '1', 'yes')
+        paper = not globalConfig.LIVE_TRADING
 
         cycle_running = shared_state.get(
             'cycle_running', False) if shared_state else False
@@ -390,6 +430,7 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
             overall_status = 'running'
 
         strategies_enabled = _enabled_strategies()
+        db_connected = _db_connected(storage_backend)
 
         if result is None:
             return jsonify({
@@ -401,6 +442,7 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
                 'environment': env,
                 'paper_trade': paper,
                 'strategies_enabled': strategies_enabled,
+                'db_connected': db_connected,
             })
         return jsonify({
             'status': overall_status,
@@ -411,6 +453,7 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
             'environment': env,
             'paper_trade': paper,
             'strategies_enabled': strategies_enabled,
+            'db_connected': db_connected,
         })
 
     # ---------- /api/positions (auth required) ----------
@@ -432,8 +475,8 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
     # ---------- /api/db/tables (auth required, read-only) ----------
     # Backs the dashboard "Database" tab: lists browsable tables.
 
-    @app.route('/api/db/tables')
-    @_auth_required
+    @app.route('/api/db/tables', methods=['GET'])
+    @_read_token_or_auth_required
     def api_db_tables():
         if storage_backend is None or not storage_backend.db_browse_enabled():
             return jsonify({
@@ -452,8 +495,8 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
     # ---------- /api/db/table/<name> (auth required, read-only) ----------
     # Returns a page of rows from a browsable table.
 
-    @app.route('/api/db/table/<path:name>')
-    @_auth_required
+    @app.route('/api/db/table/<path:name>', methods=['GET'])
+    @_read_token_or_auth_required
     def api_db_table(name):
         if storage_backend is None or not storage_backend.db_browse_enabled():
             return jsonify({
@@ -532,6 +575,35 @@ def create_app(storage_backend=None, shared_state: Optional[dict[str, Any]] = No
                 'open_positions': row.get('open_positions'),
             })
         return jsonify({'strategies': list(strategies.values())})
+
+    # ---------- /api/evaluation (auth required, read-only) ----------
+    # Weekly live-vs-expected verdicts and recommended weights, newest week
+    # first.  Only reads what the trading cycle stored; computes nothing.
+
+    @app.route('/api/evaluation')
+    @_auth_required
+    def api_evaluation():
+        if storage_backend is None:
+            return jsonify({'error': 'Storage backend not available'}), 503
+        try:
+            weeks = max(1, min(int(request.args.get('weeks', 12)), 104))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'Invalid weeks'}), 400
+        try:
+            rows = storage_backend.load_strategy_evaluations(weeks=weeks)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            logger.error("Error loading strategy evaluations: %s", e)
+            rows = None
+        if rows is None:
+            return jsonify({'error': 'Failed to load strategy evaluations'}), 500
+
+        history: dict[str, list] = {}
+        for row in rows:
+            history.setdefault(row['iso_week'], []).append(_json_safe(row))
+        return jsonify({'weeks': [
+            {'iso_week': week, 'mode': entries[0].get('mode'),
+             'strategies': entries}
+            for week, entries in history.items()]})
 
     # ---------- /api/runs (auth required) ----------
     # Backs the dashboard "Run Activity → Run history" view: every persisted

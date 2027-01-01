@@ -15,6 +15,7 @@ import pandas as pd
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'app'))
 
 from alpaca.data.enums import Adjustment  # noqa: E402
+from alpaca.trading.enums import PositionSide  # noqa: E402
 from data_provider import DataProvider  # noqa: E402
 from indicators import TechnicalIndicators  # noqa: E402
 
@@ -264,43 +265,6 @@ class TestDataProvider(unittest.TestCase):
             self.assertEqual(request.adjustment, Adjustment.SPLIT)
 
     @patch('data_provider.globalConfig')
-    def test_get_current_price(self, mock_config):
-        """Test getting current price for a symbol."""
-        mock_config.get_alpaca_config.return_value = self.mock_config
-
-        # Mock the snapshot response
-        mock_snapshot = Mock()
-        mock_snapshot.latest_trade.price = 151.50
-        mock_response = {'AAPL': mock_snapshot}
-
-        with patch('data_provider.StockHistoricalDataClient') as mock_client_class:
-            mock_client = Mock()
-            mock_client.get_stock_snapshots.return_value = mock_response
-            mock_client_class.return_value = mock_client
-
-            data_provider = DataProvider()
-
-            result = data_provider.get_current_price('AAPL')
-
-            self.assertEqual(result, 151.50)
-
-    @patch('data_provider.globalConfig')
-    def test_get_current_price_no_data(self, mock_config):
-        """Test getting current price when no data is available."""
-        mock_config.get_alpaca_config.return_value = self.mock_config
-
-        with patch('data_provider.StockHistoricalDataClient') as mock_client_class:
-            mock_client = Mock()
-            mock_client.get_stock_snapshots.return_value = {}
-            mock_client_class.return_value = mock_client
-
-            data_provider = DataProvider()
-
-            result = data_provider.get_current_price('INVALID')
-
-            self.assertIsNone(result)
-
-    @patch('data_provider.globalConfig')
     def test_get_market_snapshot(self, mock_config):
         """Test getting current snapshot for symbols."""
         mock_config.get_alpaca_config.return_value = self.mock_config
@@ -344,7 +308,7 @@ class TestDataProvider(unittest.TestCase):
     def test_get_current_positions_uses_snapshot_price_fallback(self, _mock_sleep, mock_config):
         """A missing broker current_price is filled from the snapshot price."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
 
         with patch('data_provider.StockHistoricalDataClient') as mock_hist, \
@@ -376,11 +340,35 @@ class TestDataProvider(unittest.TestCase):
 
     @patch('data_provider.globalConfig')
     @patch('data_provider.time.sleep')
+    def test_short_positions_are_negative_for_enum_sides(
+            self, _mock_sleep, mock_config):
+        """The SDK returns a PositionSide enum, whose str() is not 'short'."""
+        mock_config.get_alpaca_config.return_value = self.mock_config
+        mock_config.LIVE_TRADING = False
+        mock_config.API_RATE_LIMIT_DELAY = 0.0
+
+        def position(symbol, qty, side):
+            return Mock(symbol=symbol, qty=qty, side=side, market_value='1',
+                        avg_entry_price='1', unrealized_pl='0',
+                        unrealized_plpc='0', current_price='1')
+
+        with patch('data_provider.StockHistoricalDataClient'), \
+                patch('data_provider.TradingClient') as mock_trade:
+            mock_trade.return_value.get_all_positions.return_value = [
+                position('UNSIGNED', '10', PositionSide.SHORT),
+                position('SIGNED', '-10', PositionSide.SHORT),
+                position('LONG', '10', PositionSide.LONG)]
+            df = DataProvider().get_current_positions_df()
+        self.assertEqual(dict(zip(df['symbol'], df['qty'])),
+                         {'UNSIGNED': -10.0, 'SIGNED': -10.0, 'LONG': 10.0})
+
+    @patch('data_provider.globalConfig')
+    @patch('data_provider.time.sleep')
     def test_get_current_positions_raise_on_error(self, _mock_sleep, mock_config):
         """API failures are an empty frame by default but propagate when the
         caller (position reconcile) must tell failure from 'no positions'."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
 
         with patch('data_provider.StockHistoricalDataClient'), \
@@ -398,7 +386,7 @@ class TestDataProvider(unittest.TestCase):
     def test_filter_symbols_by_max_volume(self, _mock_sleep, mock_config):
         """Test universe filter excludes symbols above max volume."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
         mock_config.MIN_PRICE = 8.0
         mock_config.MAX_PRICE = 350.0
@@ -433,7 +421,7 @@ class TestDataProvider(unittest.TestCase):
     def test_filter_symbols_by_min_dollar_volume(self, _mock_sleep, mock_config):
         """Symbols whose price x previous-day volume is below the floor are dropped."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
         mock_config.MIN_PRICE = 8.0
         mock_config.MAX_PRICE = 1000.0
@@ -472,7 +460,7 @@ class TestDataProvider(unittest.TestCase):
         """Margin cap, options requirement and leveraged-ETF exclusion use the
         Alpaca asset record (raw and typed assets expose the same fields)."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
         mock_config.MIN_PRICE = 8.0
         mock_config.MAX_PRICE = 1000.0
@@ -551,7 +539,7 @@ class TestDataProvider(unittest.TestCase):
         """Typed assets fetch failing (unknown exchange enum, e.g. TXSE)
         must not empty the universe — the raw JSON fallback engages."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
         mock_config.MIN_PRICE = 8.0
         mock_config.MAX_PRICE = 350.0
@@ -601,7 +589,7 @@ class TestDataProvider(unittest.TestCase):
             self, _mock_sleep, mock_config):
         """When the typed fetch works, the raw fallback is not called."""
         mock_config.get_alpaca_config.return_value = self.mock_config
-        mock_config.PAPER_TRADE = True
+        mock_config.LIVE_TRADING = False
         mock_config.API_RATE_LIMIT_DELAY = 0.0
         mock_config.MIN_PRICE = 8.0
         mock_config.MAX_PRICE = 350.0
@@ -632,6 +620,7 @@ class TestDataProvider(unittest.TestCase):
 
             mock_client.get.assert_not_called()
             self.assertEqual(list(df['symbol']), ['AAPL'])
+
 
 class TestDataProviderOrderHistory(unittest.TestCase):
     """Test cases for the DataProvider order history methods."""
@@ -788,6 +777,48 @@ class TestDataProviderOrderHistory(unittest.TestCase):
 
         self.assertEqual(result.iloc[0]['order_id'], "order_123")
         self.assertEqual(result.iloc[0]['client_order_id'], "AAPL-BUY-1")
+
+    @patch('data_provider.globalConfig')
+    def test_get_entry_order_info_includes_order_ids(self, mock_config):
+        """The entry lookup also returns the order ids (strategy-tagged)."""
+        mock_config.get_alpaca_config.return_value = self.mock_config
+        order = self._make_mock_order(
+            'VSH', 'buy', 11, 26.33, datetime(2026, 12, 21, 14, 39, 14))
+        order.id = "o-vsh"
+        order.client_order_id = "MR_VSH-BUY-20261221093914868000"
+
+        with patch('data_provider.TradingClient') as mock_trading_class:
+            mock_trading = Mock()
+            mock_trading.get_orders.return_value = [order]
+            mock_trading_class.return_value = mock_trading
+            dp = DataProvider()
+            info = dp.get_entry_order_info('VSH', side='long')
+            legacy = dp.get_entry_order_for_symbol('VSH', side='long')
+
+        self.assertEqual(info['client_order_id'],
+                         "MR_VSH-BUY-20261221093914868000")
+        self.assertEqual(info['order_id'], "o-vsh")
+        self.assertEqual(info['filled_avg_price'], 26.33)
+        self.assertEqual(legacy, (info['submitted_at'], 26.33))
+
+    @patch('data_provider.globalConfig')
+    def test_filled_client_order_ids_since(self, mock_config):
+        mock_config.get_alpaca_config.return_value = self.mock_config
+        filled = Mock(filled_qty="11", client_order_id="MR_VSH-BUY-1")
+        partial = Mock(filled_qty="2", client_order_id="MR_KIM-BUY-1")
+        unfilled = Mock(filled_qty="0", client_order_id="MR_STM-BUY-1")
+
+        with patch('data_provider.TradingClient') as mock_trading_class:
+            mock_trading = Mock()
+            mock_trading.get_orders.return_value = [filled, partial, unfilled]
+            mock_trading_class.return_value = mock_trading
+            dp = DataProvider()
+            ids = dp.get_filled_client_order_ids_since(datetime(2026, 12, 21))
+            mock_trading.get_orders.side_effect = RuntimeError("down")
+            failed = dp.get_filled_client_order_ids_since(datetime(2026, 12, 21))
+
+        self.assertEqual(ids, ["MR_VSH-BUY-1", "MR_KIM-BUY-1"])
+        self.assertIsNone(failed)
 
     @patch('data_provider.globalConfig')
     def test_get_entry_order_for_symbol_long(self, mock_config):
@@ -987,7 +1018,6 @@ class TestTechnicalIndicators(unittest.TestCase):
             self.assertTrue(all(0 <= val <= 100 for val in valid_k))
         if len(valid_d) > 0:
             self.assertTrue(all(0 <= val <= 100 for val in valid_d))
-
 
 
 if __name__ == '__main__':

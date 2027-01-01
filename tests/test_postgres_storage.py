@@ -80,6 +80,32 @@ class TestPostgresStorage(unittest.TestCase):
         self.assertTrue(s._connected)
         self._conn.execute.assert_called()
 
+    @patch("config.globalConfig")
+    def test_reconnects_after_failed_startup(self, cfg):
+        # DB not up yet when the app starts (host reboot): later calls retry.
+        cfg.DATABASE_URL = "postgresql://u:p@h/db"
+        cfg.ENVIRONMENT = "dev"
+        sys.modules["asyncpg"].create_pool = AsyncMock(
+            side_effect=OSError("Connect call failed"))
+        s = self.PostgresStorage(database_url="postgresql://u:p@h/db")
+        self.assertFalse(s._connected)
+
+        # Within the throttle window: no retry.
+        sys.modules["asyncpg"].create_pool = AsyncMock(return_value=self._pool)
+        self.assertIsNone(s.load_closed_trades())
+        sys.modules["asyncpg"].create_pool.assert_not_called()
+
+        # After the window: the next call reconnects and is served.
+        s._last_connect_attempt -= s._RECONNECT_INTERVAL + 1
+        self._conn.fetch.return_value = []
+        self.assertEqual(s.load_closed_trades(), [])
+        self.assertTrue(s._connected)
+        self.assertTrue(s.db_browse_enabled())
+
+    def test_disconnected_without_dsn_never_retries(self):
+        s = self._disconnected()
+        self.assertFalse(s._ensure_connected())
+
     # --- save_backtest_results ---
 
     def test_save_bt_disconnected(self):
@@ -88,7 +114,9 @@ class TestPostgresStorage(unittest.TestCase):
     def test_save_bt_success(self):
         from strategies.base import BacktestResult
         s = self._connected()
-        r = [BacktestResult(symbol="AAPL", params={"rsi_period": 14, "rsi_lower": 30, "rsi_upper": 70, "current_rsi": 45.0}, total_return=0.15, buy_and_hold_return=0.1, alpha=0.05,
+        r = [BacktestResult(symbol="AAPL", params={
+             "rsi_period": 14, "rsi_lower": 30, "rsi_upper": 70, "current_rsi": 45.0},
+             total_return=0.15, buy_and_hold_return=0.1, alpha=0.05,
              num_trades=5, win_rate=0.6, avg_trade_duration=10.5, max_drawdown=0.08,
              sharpe_ratio=1.2, profitable=True)]
         self.assertTrue(s.save_backtest_results(r, "20250610_170000"))
@@ -619,8 +647,7 @@ class TestPostgresStorage(unittest.TestCase):
         self.assertEqual(_filename_to_timestamp("positions_20250610_170343.csv"),
                          "20250610_170343")
 
-
-# --- strategy_daily_performance ---
+    # --- strategy_daily_performance ---
 
     def test_strategy_performance_schema_in_ddl(self):
         """The DDL must create strategy_daily_performance with upsert key."""

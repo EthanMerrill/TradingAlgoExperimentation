@@ -19,7 +19,7 @@ class ProgressIndicator:
         self.description = description
         self.width = width
         self.start_time = time.time()
-        self.last_update = 0
+        self.last_update = 0.0
         # Optional background-job sink (Phase 4). Never allowed to break
         # the CLI display — errors are swallowed.
         self._callback = callback
@@ -38,7 +38,6 @@ class ProgressIndicator:
     def update(self, count: int = 1, item_name: Optional[str] = None) -> None:
         """Update progress counter and display."""
         self.current += count
-        current_time = time.time()
 
         # Only update display every 0.1 seconds to avoid spam
         current_time = time.time()
@@ -50,9 +49,9 @@ class ProgressIndicator:
     def _display_progress(self, item_name: Optional[str] = None) -> None:
         """Display progress bar."""
         if self.total == 0:
-            percent = 100
+            percent = 100.0
         else:
-            percent = min(100, (self.current / self.total) * 100)
+            percent = min(100.0, (self.current / self.total) * 100)
 
         # Calculate filled and empty portions
         filled = int(self.width * percent / 100)

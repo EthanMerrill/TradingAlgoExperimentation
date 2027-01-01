@@ -23,5 +23,6 @@ jobs:
         run: pre-commit run detect-secrets --all-files --show-diff-on-failure
 
       # Blocks secret-named env values being emitted from print()/logger.*().
+      # The check only reads source, so it skips the fixtures that import the app.
       - name: Guard against secret logging in source
-        run: pytest tests/test_no_secret_logging.py -q
+        run: pytest tests/test_no_secret_logging.py -q --noconftest

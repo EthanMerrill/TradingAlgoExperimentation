@@ -4,7 +4,7 @@ import json
 import os
 import sys
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -43,6 +43,29 @@ class TestHealthEndpoint(unittest.TestCase):
         self.assertEqual(data['last_run_status'], 'success')
         self.assertEqual(data['last_run_backtest_count'], 42)
         self.assertEqual(data['last_run_duration_seconds'], 123.4)
+
+    def test_health_reports_db_connection(self):
+        """/health says whether the database is reachable (2026-12-21: dev
+        ran 10 days without its DB and nothing surfaced it)."""
+        for available, expected in ((True, True), (False, False)):
+            storage = Mock()
+            storage.is_available.return_value = available
+            client = create_app(shared_state=None,
+                                storage_backend=storage).test_client()
+            self.assertIs(client.get('/health').get_json()['db_connected'],
+                          expected)
+        no_storage = create_app(shared_state=None).test_client()
+        self.assertFalse(no_storage.get('/health').get_json()['db_connected'])
+
+    def test_health_reports_the_mode_the_broker_client_uses(self):
+        """The dashboard badge must never say PAPER while trading live."""
+        for live in (True, False):
+            with patch('health_server.globalConfig.LIVE_TRADING', live), \
+                    patch.dict('os.environ', {'PAPER_TRADE': 'true'}):
+                for state in (None, {'last_result': {'status': 'success'}}):
+                    app = create_app(storage_backend=None, shared_state=state)
+                    data = app.test_client().get('/health').get_json()
+                    self.assertIs(data['paper_trade'], not live)
 
     def test_health_no_auth_required(self):
         """GET /health should work without any Authorization header."""
@@ -817,7 +840,7 @@ if __name__ == '__main__':
 class TestCheckAuthConstantTime(unittest.TestCase):
     def test_check_auth(self):
         import health_server
-        with patch.dict(os.environ, {'DASHBOARD_PASSWORD': 'pw\u00e9'}):
+        with patch.dict(os.environ, {'DASHBOARD_PASSWORD': 'pw\u00e9'}):  # pragma: allowlist secret
             self.assertTrue(health_server._check_auth('admin', 'pw\u00e9'))
             self.assertFalse(health_server._check_auth('admin', 'bad'))
             self.assertFalse(health_server._check_auth('root', 'pw\u00e9'))
@@ -827,7 +850,8 @@ class TestCheckAuthConstantTime(unittest.TestCase):
 
     def test_uses_compare_digest(self):
         import health_server
-        with patch.dict(os.environ, {'DASHBOARD_PASSWORD': 'pw'}), \
+        env = {'DASHBOARD_PASSWORD': 'pw'}  # pragma: allowlist secret
+        with patch.dict(os.environ, env), \
                 patch.object(health_server.hmac, 'compare_digest',
                              return_value=True) as cd:
             self.assertTrue(health_server._check_auth('admin', 'pw'))

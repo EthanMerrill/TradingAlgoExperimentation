@@ -5,7 +5,7 @@ Unit tests for the ETF-level cross-sectional flow portfolio.
 import os
 import sys
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import date
 
 import numpy as np
 import pandas as pd
@@ -80,9 +80,6 @@ class TestEtfFlowEstimates(unittest.TestCase):
 
     def test_uses_only_data_up_to_asof(self):
         """The flow at T must not use the session close (T+ hours)."""
-        from strategies.leveraged_single_stock_etfs import (
-            LEVERAGED_SINGLE_STOCK_ETFS)
-
         etf, feats = self._etf_features([0.0] * 20)
         features = feats[etf]
         asof_tod = 15 * 60 + 20
@@ -208,7 +205,6 @@ class TestPlacebo(unittest.TestCase):
             flows, {}, entry_tod=920, top_k=1, direction_filter="both",
             cost_bps=0.0, min_abs_notional=0.0, observed_mean=0.1, n_draws=50)
         self.assertIsNone(test["p_value"])
-
 
 
 def _rth_session(_day):

@@ -149,7 +149,7 @@ def test_guard_detects_the_original_incident_pattern():
 def test_guard_allows_presence_check():
     """Checking *whether* a secret is set (value not emitted) is allowed."""
     ok = (
-        "secret_env = 'ALPACA_LIVE_SECRET'\n"
+        "secret_env = 'ALPACA_LIVE_SECRET'\n"  # pragma: allowlist secret
         "print(f\"secret ({secret_env}): "
         "{'loaded' if os.getenv(secret_env) else 'Not Set'}\")\n"
     )

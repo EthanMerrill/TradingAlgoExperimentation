@@ -2,13 +2,13 @@
 """
 Unit tests for the StrategyOptimizer module.
 """
+import asyncio
 import os
 import sys
 import unittest
-from datetime import datetime, timedelta
-from unittest.mock import MagicMock, Mock, patch
+from datetime import datetime
+from unittest.mock import patch
 
-import numpy as np
 import pandas as pd
 
 # Add the app directory to Python path
@@ -32,6 +32,11 @@ class TestStrategyOptimizer(unittest.TestCase):
         self.assertIsNotNone(self.optimizer.rsi_uppers)
         self.assertIsInstance(
             self.optimizer.last_consolidated_trades_df, pd.DataFrame)
+
+    def test_empty_universe_returns_no_results(self):
+        """Used to divide by zero in the closing summary."""
+        self.assertEqual(asyncio.run(self.optimizer.optimize_universe(
+            [], datetime(2025, 1, 1), datetime(2025, 6, 1))), [])
 
     def test_filter_results_filters_unprofitable(self):
         """Test that filter_results removes unprofitable results."""

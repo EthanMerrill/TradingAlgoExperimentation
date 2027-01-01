@@ -48,8 +48,10 @@ from strategies.leveraged_flow_portfolio_strategy import (  # noqa: E402,F401  p
 )
 
 from strategies.momentum_rank import MomentumRankStrategy  # noqa: E402,F401  pylint: disable=wrong-import-position,unused-import
+from strategies.etf_rotation import ETFRotationStrategy  # noqa: E402,F401  pylint: disable=wrong-import-position,unused-import
 
 register(RSIStrategy)
 register(LeveragedRebalanceStrategy)
 register(LeveragedFlowPortfolioStrategy)
 register(MomentumRankStrategy)
+register(ETFRotationStrategy)

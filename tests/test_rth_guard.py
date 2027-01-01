@@ -14,6 +14,7 @@ import pytz
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'app'))
 
+from helpers import process_timezone  # noqa: E402
 from utils.calendar import (  # noqa: E402
     is_regular_trading_hours,
     is_session_ended,
@@ -30,12 +31,16 @@ def _et(*args) -> datetime:
 
 class TestRthClock(unittest.TestCase):
     def test_naive_interpreted_as_local_not_utc(self):
-        # A naive local wall-clock time must round-trip to the same ET time.
-        # (Previously 19:21 local was read as 19:21 UTC -> 15:21 ET, wrongly
-        # inside RTH.)
+        # On an Eastern host a naive wall-clock time must round-trip to the
+        # same ET time. (Previously 19:21 local was read as 19:21 UTC ->
+        # 15:21 ET, wrongly inside RTH.)
         naive = datetime(2026, 10, 9, 19, 21)
-        self.assertEqual(
-            to_eastern(naive).strftime("%H:%M"), "19:21")
+        for zone, expected in (("America/New_York", "19:21"),
+                               ("America/Los_Angeles", "22:21"),
+                               ("UTC", "15:21")):
+            with self.subTest(zone=zone), process_timezone(zone):
+                self.assertEqual(
+                    to_eastern(naive).strftime("%H:%M"), expected)
 
     def test_aware_utc_converted(self):
         aware = datetime(2026, 10, 9, 23, 21, tzinfo=pytz.UTC)

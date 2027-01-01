@@ -1,14 +1,8 @@
 """Trading calendar utilities."""
-from datetime import datetime, time as dtime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Optional
 
-import pytz
-
-from .datetime_ import get_session, is_trading_day
-
-US_EASTERN = pytz.timezone("US/Eastern")
-RTH_OPEN = dtime(9, 30)
-RTH_CLOSE = dtime(16, 0)
+from .datetime_ import US_EASTERN, get_session, is_trading_day
 
 
 def to_eastern(dt: Optional[datetime] = None) -> datetime:
@@ -21,8 +15,6 @@ def to_eastern(dt: Optional[datetime] = None) -> datetime:
     """
     if dt is None:
         dt = datetime.now(timezone.utc)
-    if dt.tzinfo is None:
-        return dt.astimezone(US_EASTERN)
     return dt.astimezone(US_EASTERN)
 
 
@@ -45,21 +37,8 @@ def is_session_ended(dt: Optional[datetime] = None) -> bool:
 
 
 class TradingCalendar:
-    """Helper class for trading calendar operations."""
-
-    def __init__(self):
-        self.us_eastern = pytz.timezone('US/Eastern')
-        self.market_open_time = (9, 30)  # 9:30 AM ET
-        self.market_close_time = (16, 0)  # 4:00 PM ET
+    """Injectable wrapper around the trading-day check."""
 
     def is_trading_day(self, date: Optional[datetime] = None) -> bool:
-        """Check if it's a trading day."""
+        """True if the NYSE has a session on ``date`` (default: today)."""
         return is_trading_day(date)
-
-    def is_market_open(self, dt: Optional[datetime] = None) -> bool:
-        """True during regular trading hours (Mon-Fri, 09:30-16:00 ET)."""
-        return is_regular_trading_hours(dt)
-
-    def has_session_ended(self, dt: Optional[datetime] = None) -> bool:
-        """True on a weekday after the 16:00 ET close."""
-        return is_session_ended(dt)

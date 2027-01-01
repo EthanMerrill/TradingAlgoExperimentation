@@ -150,6 +150,9 @@ CLOSED_TRADE_FIELDS = [
 ]
 
 
+_TRIM_MARK = ":trim:"
+
+
 def closed_trade_key(trade: Mapping[str, Any]) -> str:
     """Stable dedup key for a closed trade.
 
@@ -173,6 +176,19 @@ def closed_trade_key(trade: Mapping[str, Any]) -> str:
             entry_txt = ""
     return "%s|%s|%s" % (trade.get("symbol"), trade.get("side") or "long",
                          entry_txt)
+
+
+def trim_entry_id(entry_id: Any, exit_order_id: Any) -> str:
+    """``entry_client_order_id`` of a partial sale's closed_trades row.
+
+    Unique per exit order, which keeps the row apart from the final close.
+    """
+    return f"{entry_id}{_TRIM_MARK}{exit_order_id}"
+
+
+def is_trim_row(trade: Mapping[str, Any]) -> bool:
+    """True for a partial sale; the position it came from stayed open."""
+    return _TRIM_MARK in str(trade.get("entry_client_order_id") or "")
 
 
 def _safe_round(value: Any, ndigits: int = 2) -> Any:
@@ -459,6 +475,31 @@ STRATEGY_PERFORMANCE_FIELDS = [
 ]
 
 
+# One row per strategy per ISO week, written once by the weekly evaluation
+# (app/evaluation).  ``details`` is JSON with every input behind the decision.
+STRATEGY_EVALUATION_FIELDS = [
+    "iso_week",
+    "data_before",
+    "strategy_name",
+    "mode",
+    "status",
+    "reason",
+    "n_trades",
+    "n_excluded",
+    "win_rate",
+    "expected_win_rate",
+    "mean_return",
+    "expected_mean_return",
+    "shrunk_return",
+    "evidence",
+    "multiplier",
+    "base_weight",
+    "recommended_weight",
+    "applied_weight",
+    "details",
+]
+
+
 def normalize_strategy_performance_record(record: Mapping[str, Any]) -> Dict[str, Any]:
     """Normalize one per-strategy daily performance row for serialization.
 
@@ -632,6 +673,23 @@ class StorageBackend(ABC):
         """Load per-strategy daily performance rows (chronological)."""
         return []
 
+    def save_strategy_evaluations(self, rows: List[Dict[str, Any]]) -> bool:
+        """Record one weekly evaluation (STRATEGY_EVALUATION_FIELDS per row).
+
+        A stored week is never overwritten, so decisions stay auditable.
+        Default no-op; backends may override.
+        """
+        return False
+
+    def load_strategy_evaluations(
+        self, weeks: int = 1
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Rows of the most recent ``weeks`` evaluated weeks, newest first.
+
+        ``None`` means "could not read" (or unsupported), ``[]`` "none yet".
+        """
+        return None
+
     def load_session_metadata(
         self, limit: Optional[int] = None,
         timestamp: Optional[str] = None,
@@ -760,6 +818,15 @@ class StorageBackend(ABC):
         raise ValueError(
             f"Unknown STORAGE_BACKEND '{backend}'. Expected 'postgres'."
         )
+
+    def is_available(self) -> bool:
+        """True if the backend can read and write right now.
+
+        The trading engine refuses NEW entries while this is False, since an
+        entry it cannot record loses its strategy attribution.  Default True
+        so test doubles need no changes.
+        """
+        return True
 
     # ------------------------------------------------------------------
     # Optional DB-browse support (used by the dashboard "Database" tab).

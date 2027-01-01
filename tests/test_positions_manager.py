@@ -116,6 +116,82 @@ class _Base(unittest.TestCase):
         self.data.get_current_positions_df.return_value = _broker(*rows)
 
 
+class TestAttributionFromBrokerOrder(_Base):
+    """2026-12-21: dev's DB was down for 10 days, so momentum entries had no
+    metadata; a restart adopted them as 'unattributed' and momentum_rank
+    would have bought them again.  The entry order's id names the owner."""
+
+    def setUp(self):
+        super().setUp()
+        self.data.get_entry_order_info.return_value = {
+            "submitted_at": datetime(2026, 12, 21, 14, 39, 14),
+            "filled_avg_price": 26.33, "order_id": "o-vsh",
+            "client_order_id": "MR_VSH-BUY-20261221093914868000"}
+
+    def test_new_broker_position_attributed_from_order_id(self):
+        self.broker(("VSH", 11.0, 26.33, 26.5))
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertEqual(pos.strategy_name, "momentum_rank")
+        self.assertEqual(pos.client_order_id,
+                         "MR_VSH-BUY-20261221093914868000")
+        self.assertEqual(self.store.metadata["VSH"]["strategy_name"],
+                         "momentum_rank")
+
+    def test_untagged_entry_order_stays_unattributed(self):
+        self.data.get_entry_order_info.return_value = {
+            "submitted_at": datetime(2026, 12, 3, 14, 31),
+            "filled_avg_price": 36.33, "order_id": "o-rexr",
+            "client_order_id": "REXR-BUY-20261203093120027732"}
+        self.broker(("REXR", 8.0, 36.33, 36.0))
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertEqual(pos.strategy_name, UNATTRIBUTED)
+
+    def test_known_legacy_entry_order_is_attributed(self):
+        self.data.get_entry_order_info.return_value = {
+            "submitted_at": datetime(2026, 12, 21, 14, 39, 14),
+            "filled_avg_price": 26.33,
+            "order_id": "818492b0-d72e-4ed9-8ac1-840a0dfc6798",
+            "client_order_id": "VSH-BUY-20261221093914763954"}
+        self.broker(("VSH", 11.0, 26.33, 26.5))
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertEqual(pos.strategy_name, "momentum_rank")
+
+    def test_stale_metadata_from_earlier_trade_is_replaced(self):
+        """KIM: an RSI trade closed while the DB was down left its metadata;
+        momentum_rank then bought KIM again.  The tagged entry wins."""
+        self.store.metadata["KIM"] = _meta(
+            "KIM", quantity=12.0, entry_price=24.1,
+            entry_client_order_id="KIM-BUY-old", entry_order_id="o-old")
+        self.data.get_entry_order_info.return_value = {
+            "submitted_at": datetime(2026, 12, 21, 14, 39, 34),
+            "filled_avg_price": 24.58, "order_id": "o-new",
+            "client_order_id": "MR_KIM-BUY-20261221093934"}
+        self.broker(("KIM", 12.0, 24.58, 24.6))
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertEqual(pos.strategy_name, "momentum_rank")
+        self.assertEqual(self.store.metadata["KIM"]["strategy_name"],
+                         "momentum_rank")
+
+    def test_matching_metadata_is_kept_and_checked_once(self):
+        self.store.metadata["VSH"] = _meta(
+            "VSH", strategy_name="momentum_rank", quantity=11.0,
+            entry_price=26.33)
+        self.broker(("VSH", 11.0, 26.33, 26.5))
+        self.manager.get_and_reconcile_positions()
+        self.manager._reconciled_at = None
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertEqual(pos.strategy_name, "momentum_rank")
+        self.assertEqual(self.data.get_entry_order_info.call_count, 1)
+
+    def test_snapshot_attribution_wins_over_order_id(self):
+        self.store.find_snapshot_attribution = (
+            lambda *a: {"strategy_name": "rsi_mean_reversion",
+                        "client_order_id": "VSH-BUY-1", "rsi_period": 5})
+        self.broker(("VSH", 11.0, 26.33, 26.5))
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertEqual(pos.strategy_name, "rsi_mean_reversion")
+
+
 class TestPosition(unittest.TestCase):
     def test_short_side_derived_from_quantity(self):
         self.assertEqual(_pos("short").side, "short")
@@ -552,6 +628,15 @@ class TestCloseConfirmation(_Base):
         self.assertNotIn(p, self.manager.positions)
         self.assertEqual(
             [x.symbol for x in self.manager.positions if x.closed], [])
+
+    def test_failed_close_reopens_at_once_with_original_metadata(self):
+        self._open_and_close()
+        self.manager.reopen_failed_close("AAPL")
+        (pos,) = self.manager.get_and_reconcile_positions()
+        self.assertFalse(pos.closed)
+        self.assertEqual((pos.stop_loss_price, pos.take_profit_price),
+                         (140.0, 160.0))
+        self.assertEqual(self.store.closed, [])
 
     def test_failed_write_retried_at_next_reconcile(self):
         self.store.fail_closed_save = True

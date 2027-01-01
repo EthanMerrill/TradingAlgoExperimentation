@@ -77,19 +77,58 @@ def _lower(value: object) -> str:
     return str(value).lower()
 
 
+# Short strategy codes embedded in entry client_order_ids
+# ("MR_VSH-BUY-<stamp>"), so the broker itself records which strategy opened
+# a position.  Reconcile reads the code back when the position's metadata was
+# never saved (DB outage) or was lost, instead of adopting it as
+# 'unattributed' -- which made a portfolio strategy think it held nothing and
+# buy the same names again.  Codes must stay stable: never reuse or rename.
+STRATEGY_ORDER_CODES = {
+    "rsi_mean_reversion": "RSI",
+    "momentum_rank": "MR",
+    "etf_rotation": "ETF",
+    "leveraged_flow_portfolio": "LFP",
+    "leveraged_etf_rebalance": "LER",
+}
+_STRATEGY_BY_ORDER_CODE = {v: k for k, v in STRATEGY_ORDER_CODES.items()}
+# Symbols never contain "_", so it cleanly separates the code from a symbol.
+_STRATEGY_CODE_SEP = "_"
+
+
+def strategy_from_client_order_id(client_order_id: Optional[str]) -> Optional[str]:
+    """Strategy name encoded in a client_order_id, or None (legacy/untagged)."""
+    if not client_order_id or _STRATEGY_CODE_SEP not in str(client_order_id):
+        return None
+    code = str(client_order_id).split(_STRATEGY_CODE_SEP, 1)[0]
+    return _STRATEGY_BY_ORDER_CODE.get(code)
+
+
+# Side tag of a partial sale/cover that shrinks a position but keeps it open.
+TRIM_SIDE_TAG = "TRIM"
+_TRIM_ID = re.compile(rf"-{TRIM_SIDE_TAG}-\d{{20}}")
+
+
+def is_trim_order_id(client_order_id: Optional[str]) -> bool:
+    """True for an order that only reduced a position (never its exit)."""
+    return bool(client_order_id and _TRIM_ID.search(str(client_order_id)))
+
+
 def generate_client_order_id(
     symbol: str,
     side: str,
     submitted_at: Optional[datetime] = None,
     suffix: int = 0,
+    strategy: Optional[str] = None,
 ) -> str:
     """Build a deterministic, Alpaca-compliant client_order_id.
 
     Args:
         symbol: Stock symbol (sanitized to allowed characters).
-        side: Order side ("buy"/"sell"/"short"/"cover").
+        side: Order side ("buy"/"sell"/"short"/"cover") or ``TRIM_SIDE_TAG``.
         submitted_at: Timestamp to embed (defaults to ``datetime.now()``).
         suffix: Optional integer discriminator appended on collision.
+        strategy: Strategy name; when it has a code in
+            ``STRATEGY_ORDER_CODES`` the id is prefixed with it.
 
     Returns:
         A string <= 48 chars unique enough for the idempotency key; the
@@ -103,6 +142,9 @@ def generate_client_order_id(
     stamp = submitted_at.strftime("%Y%m%d%H%M%S%f")
 
     base = f"{clean_symbol}-{clean_side}-{stamp}"
+    code = STRATEGY_ORDER_CODES.get(strategy or "")
+    if code:
+        base = f"{code}{_STRATEGY_CODE_SEP}{base}"
     if suffix:
         base = f"{base}-{suffix}"
 

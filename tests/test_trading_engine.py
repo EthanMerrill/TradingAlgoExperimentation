@@ -479,8 +479,10 @@ class TestTradingEngine(unittest.TestCase):
         """Protective stop must be a plain stop (no limit) so gaps still fill."""
         self.engine.set_dry_run_mode(False)
         self.engine.trading_client = Mock()
-        with patch.object(self.engine, '_cancel_open_orders_for_symbol',
-                          return_value=[]), \
+        with patch.object(self.engine, '_get_current_price',
+                          return_value=100.0), \
+                patch.object(self.engine, '_cancel_open_orders_for_symbol',
+                             return_value=[]), \
                 patch.object(self.engine, '_wait_for_position_qty_available',
                              return_value=True), \
                 patch.object(self.engine, '_make_unique_client_order_id',
@@ -1207,6 +1209,7 @@ class TestOcoQtyReleaseHandling(unittest.TestCase):
 
         with patch.object(self.engine, '_get_current_price', return_value=100.0), \
                 patch.object(self.engine, '_submit_oco_with_retry') as mock_submit, \
+                patch('trading_engine.is_regular_trading_hours', return_value=False), \
                 patch('trading_engine.time.sleep'):
             ok = self.engine.place_oco_close_order(
                 'AAPL', 10, 95.0, 110.0, side='long')
